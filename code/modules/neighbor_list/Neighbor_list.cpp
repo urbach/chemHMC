@@ -61,6 +61,12 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
     const double ihL0 = particles.inverse_halved_L[0];
     const double ihL1 = particles.inverse_halved_L[1];
     const double ihL2 = particles.inverse_halved_L[2];
+    if (L0 != built_L_[0] || L1 != built_L_[1] || L2 != built_L_[2]) {
+        build(particles);
+        Kokkos::deep_copy(disp2, 0.0);
+        time_list_build += neighbor_timer.seconds();
+        return;
+    }
     auto x     = particles.x;
     auto xlast = x_last;
     auto disp  = disp2;
@@ -151,7 +157,16 @@ void Neighbor_list::build(particles_instance& particles) {
                     }
                 });
         });
-    // Copy to x_last so we can compare future steps to this build
+    record_build(particles);
+}
+
+void Neighbor_list::record_build(const particles_instance& particles) {
+    if (x_last.extent(0) != particles.x.extent(0)) {
+        x_last = Kokkos::View<double*[3]>("x_last", particles.N);
+        h_x_last = Kokkos::create_mirror_view(x_last);
+    }
     Kokkos::deep_copy(x_last, particles.x);
-    list_used = false; // since new list hasnt been used yet
+    for (int d = 0; d < dim_space; ++d) built_L_[d] = particles.L[d];
+    ++generation;
+    list_used = false;
 }

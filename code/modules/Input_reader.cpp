@@ -626,7 +626,7 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
     }
 
     if (hamiltonian["MLIAP"]) {
-        std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>();
+        std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(hamiltonian["MLIAP"]);
         target_calc_manager_ptr->addCalc(mliapCalc);
         UseNeighborList = true;
     }
@@ -730,7 +730,7 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         }
 
         if (proposal_hamiltonian["MLIAP"]) {
-            std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>();
+            std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(proposal_hamiltonian["MLIAP"]);
             proposal_calc_manager_ptr->addCalc(mliapCalc);
             UseNeighborList = true;
         }

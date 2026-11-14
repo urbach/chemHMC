@@ -64,6 +64,7 @@ void Neighbor_list_bonds::build_initial_verlet_list(particles_instance& particle
 
     Kokkos::deep_copy(h_neighbour_count,neighbour_count);
     Kokkos::deep_copy(h_verlet_list,verlet_list);
+    record_build(particles);
 }
 
 void Neighbor_list_bonds::remove_bonds(particles_instance& particles) {
@@ -164,6 +165,8 @@ void Neighbor_list_bonds::remove_bonds(particles_instance& particles) {
     // Synchronize updated Verlet lists and neighbor counts back to the host
     Kokkos::deep_copy(h_verlet_list, verlet_list);
     Kokkos::deep_copy(h_neighbour_count, neighbour_count);
+    ++generation;
+    list_used = false;
 
     /*for (int i = 0; i < h_verlet_list.extent(0);i++) {
         printf("%d : ",i);

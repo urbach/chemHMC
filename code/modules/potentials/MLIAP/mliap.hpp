@@ -1,3 +1,6 @@
+#ifndef MLIAP_HPP
+#define MLIAP_HPP
+
 #include <atom.hpp>
 #include <iostream>
 #include <iomanip>
@@ -8,6 +11,7 @@
 class MLIAP : public Calc {
 public:
     MLIAP() = default;
+    explicit MLIAP(const YAML::Node& node);
     ~MLIAP() override = default;
 
     std::string model_path = "model.pt";
@@ -23,8 +27,15 @@ private:
     int64_t N_at = 0;
     type_x::HostMirror evaluation_x_;
 
-    double L[dim_space];
-    double inverse_L[dim_space];
-    double inverse_halved_L[dim_space];
-    double cutoff_squared = 0.0;
+    double configured_cutoff_ = 0.0;
+    double model_cutoff_ = 0.0;
+    const Neighbor_list* graph_neighbors_ = nullptr;
+    std::uint64_t graph_generation_ = 0;
+    torch::Tensor edge_index_cpu_;
+    torch::Tensor edge_index_;
+
+    void update_graph(const particles_instance& particles);
+    c10::impl::GenericDict evaluate(const particles_instance& particles, bool compute_forces);
 };
+
+#endif

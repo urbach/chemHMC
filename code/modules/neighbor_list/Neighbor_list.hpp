@@ -2,6 +2,7 @@
 #define NEIGHBOR_LIST_HPP
 
 #include <Kokkos_Core.hpp>
+#include <cstdint>
 #include "yaml-cpp/yaml.h"
 #include "global.hpp"
 
@@ -21,6 +22,7 @@ public:
     int update_every;
     int moves_since_last_update = 0;
     bool list_used = false; // is set to false on each build, can be set to true by user
+    std::uint64_t generation = 0;
 
     double time_list_build = 0.0; // Time for neighbor list builds
 
@@ -34,6 +36,10 @@ public:
     void build(particles_instance& particles);
 
     virtual ~Neighbor_list() = default;
+
+protected:
+    double built_L_[dim_space] = {};
+    void record_build(const particles_instance& particles);
 };
 
 class Neighbor_list_bonds : public Neighbor_list {
