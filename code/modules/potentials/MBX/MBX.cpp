@@ -8,7 +8,11 @@ MBX::MBX(const YAML::Node& config)
 
 void MBX::init(const particles_instance& particles) 
 {
+    energy_valid = false;
+    gradients_valid = false;
+    cached_gradients.clear();
     x_mbx = Kokkos::View<double**, Kokkos::HostSpace>("x_mbx", particles.N, 3);
+    evaluated_x = Kokkos::View<double**, Kokkos::HostSpace>("evaluated_x", particles.N, 3);
     // We need a host-view of the forces since the MBX library currently only runs on CPU
     h_f = Kokkos::View<double**, Kokkos::HostSpace>("h_f", particles.N, 3);
 
@@ -44,35 +48,56 @@ void MBX::init(const particles_instance& particles)
     update_box(particles);
 }
 
-double MBX::potential(const particles_instance& particles) {
+double MBX::evaluate(const particles_instance& particles, bool do_grads)
+{
     Kokkos::deep_copy(x_mbx, particles.x);
 
-    // Update the coords for MBX first
+    // Direct comparison also detects HMC rejection restores.
+    bool unchanged = energy_valid && box_initialized &&
+        box_length[0] == particles.L[0] &&
+        box_length[1] == particles.L[1] &&
+        box_length[2] == particles.L[2];
+    for (std::size_t i = 0; unchanged && i < particles.N; ++i) {
+        for (std::size_t dir = 0; dir < 3; ++dir) {
+            if (x_mbx(i, dir) != evaluated_x(i, dir)) {
+                unchanged = false;
+                break;
+            }
+        }
+    }
+    if (!unchanged) {
+        energy_valid = false;
+        gradients_valid = false;
+    }
+    if (energy_valid && (!do_grads || gradients_valid)) return cached_energy;
+
     systems[0].SetRealXyz(coordinates_to_vector(particles));
     update_box(particles);
-    return systems[0].Energy(false)*kcaltointernal;
+    double energy = systems[0].Energy(do_grads)*kcaltointernal;
+    if (do_grads) cached_gradients = systems[0].GetRealGrads();
+
+    Kokkos::deep_copy(evaluated_x, x_mbx);
+    cached_energy = energy;
+    energy_valid = true;
+    gradients_valid = do_grads;
+    return cached_energy;
+}
+
+double MBX::potential(const particles_instance& particles) {
+    return evaluate(particles, false);
 }
 
 void MBX::force(const particles_instance& particles, type_f& f) {
-    Kokkos::deep_copy(x_mbx, particles.x);
-
-    systems[0].SetRealXyz(coordinates_to_vector(particles));
-    update_box(particles);
-
-    // Compute energy and gradients.
-    // The true argument tells MBX to compute gradients.
-    systems[0].Energy(true);
-
-    std::vector<double> grads = systems[0].GetRealGrads();
+    evaluate(particles, true);
 
     Kokkos::deep_copy(h_f, f);
 
     for (std::size_t i_mbx = 0; i_mbx < particles.N; ++i_mbx) {
         std::size_t i = mbx_to_particle[i_mbx];
 
-        h_f(i, 0) += grads[3 * i_mbx + 0]*kcaltointernal;
-        h_f(i, 1) += grads[3 * i_mbx + 1]*kcaltointernal;
-        h_f(i, 2) += grads[3 * i_mbx + 2]*kcaltointernal;
+        h_f(i, 0) += cached_gradients[3 * i_mbx + 0]*kcaltointernal;
+        h_f(i, 1) += cached_gradients[3 * i_mbx + 1]*kcaltointernal;
+        h_f(i, 2) += cached_gradients[3 * i_mbx + 2]*kcaltointernal;
     }
 
     Kokkos::deep_copy(f, h_f);

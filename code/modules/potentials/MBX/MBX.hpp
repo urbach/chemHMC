@@ -29,6 +29,7 @@ private:
     void update_box(const particles_instance& particles);
     void write_nrg_file(const particles_instance& particles, const std::string& filename);
     std::vector<double> coordinates_to_vector(const particles_instance& particles) const;
+    double evaluate(const particles_instance& particles, bool do_grads);
 
     std::vector<bblock::System> systems;
     std::vector<WaterMolecule> water_molecules;
@@ -36,8 +37,13 @@ private:
     std::string json_filename = "mbx.json"; // json input default
     double box_length[3] = {0.0, 0.0, 0.0};
     bool box_initialized = false;
+    double cached_energy = 0.0;
+    std::vector<double> cached_gradients;
+    bool energy_valid = false;
+    bool gradients_valid = false;
 
     Kokkos::View<double**, Kokkos::HostSpace> x_mbx;
+    Kokkos::View<double**, Kokkos::HostSpace> evaluated_x;
     Kokkos::View<double**, Kokkos::HostSpace> h_f;
 };
 
