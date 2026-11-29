@@ -10,11 +10,10 @@ void MBX::init(const particles_instance& particles)
 {
     energy_valid = false;
     gradients_valid = false;
-    cached_gradients.clear();
     x_mbx = Kokkos::View<double**, Kokkos::HostSpace>("x_mbx", particles.N, 3);
     evaluated_x = Kokkos::View<double**, Kokkos::HostSpace>("evaluated_x", particles.N, 3);
-    // We need a host-view of the forces since the MBX library currently only runs on CPU
-    h_f = Kokkos::View<double**, Kokkos::HostSpace>("h_f", particles.N, 3);
+    mbx_gradients = type_f("mbx_gradients", particles.N);
+    h_mbx_gradients = Kokkos::create_mirror_view(mbx_gradients);
 
     Kokkos::deep_copy(x_mbx, particles.x);
     // MBX needs a specific ordering of water atoms, which is enforced in
@@ -74,7 +73,16 @@ double MBX::evaluate(const particles_instance& particles, bool do_grads)
     systems[0].SetRealXyz(coordinates_to_vector(particles));
     update_box(particles);
     double energy = systems[0].Energy(do_grads)*kcaltointernal;
-    if (do_grads) cached_gradients = systems[0].GetRealGrads();
+    if (do_grads) {
+        std::vector<double> grads = systems[0].GetRealGrads();
+        for (std::size_t i_mbx = 0; i_mbx < particles.N; ++i_mbx) {
+            std::size_t i = mbx_to_particle[i_mbx];
+            for (std::size_t dir = 0; dir < 3; ++dir) {
+                h_mbx_gradients(i, dir) = grads[3 * i_mbx + dir]*kcaltointernal;
+            }
+        }
+        Kokkos::deep_copy(mbx_gradients, h_mbx_gradients);
+    }
 
     Kokkos::deep_copy(evaluated_x, x_mbx);
     cached_energy = energy;
@@ -90,17 +98,14 @@ double MBX::potential(const particles_instance& particles) {
 void MBX::force(const particles_instance& particles, type_f& f) {
     evaluate(particles, true);
 
-    Kokkos::deep_copy(h_f, f);
-
-    for (std::size_t i_mbx = 0; i_mbx < particles.N; ++i_mbx) {
-        std::size_t i = mbx_to_particle[i_mbx];
-
-        h_f(i, 0) += cached_gradients[3 * i_mbx + 0]*kcaltointernal;
-        h_f(i, 1) += cached_gradients[3 * i_mbx + 1]*kcaltointernal;
-        h_f(i, 2) += cached_gradients[3 * i_mbx + 2]*kcaltointernal;
-    }
-
-    Kokkos::deep_copy(f, h_f);
+    auto gradients = mbx_gradients;
+    auto total_f = f;
+    Kokkos::parallel_for("MBX_add_gradients", Kokkos::RangePolicy<>(0, particles.N),
+        KOKKOS_LAMBDA(const int i) {
+            for (int dir = 0; dir < 3; ++dir) {
+                total_f(i, dir) += gradients(i, dir);
+            }
+        });
 }
 
 void MBX::build_molecule_map(const particles_instance& particles)

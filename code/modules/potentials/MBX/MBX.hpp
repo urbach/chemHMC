@@ -38,13 +38,13 @@ private:
     double box_length[3] = {0.0, 0.0, 0.0};
     bool box_initialized = false;
     double cached_energy = 0.0;
-    std::vector<double> cached_gradients;
     bool energy_valid = false;
     bool gradients_valid = false;
 
     Kokkos::View<double**, Kokkos::HostSpace> x_mbx;
     Kokkos::View<double**, Kokkos::HostSpace> evaluated_x;
-    Kokkos::View<double**, Kokkos::HostSpace> h_f;
+    type_f mbx_gradients;
+    type_f::HostMirror h_mbx_gradients;
 };
 
 #endif
