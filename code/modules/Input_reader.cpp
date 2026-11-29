@@ -782,7 +782,17 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         // If we have any pair potentials utilizing a neighbor list we initialize it here
         // and do a first build
         particles_ptr->neighbor_list_used = true;
-        if (particles_ptr->bonds_ptr) {
+        std::string backend = "verlet_list";
+        if (doc["particles"]["neighbor_list"]) {
+            backend = check_and_assign_value<std::string>(doc["particles"], "neighbor_list");
+        }
+        if (backend == "cell_list") {
+            particles_ptr->neighbor_list = new Neighbor_list_cell();
+        }
+        else if (backend != "verlet_list") {
+            throw std::runtime_error("particles.neighbor_list must be verlet_list or cell_list");
+        }
+        else if (particles_ptr->bonds_ptr) {
             particles_ptr->neighbor_list = new Neighbor_list_bonds();
         }
         else {

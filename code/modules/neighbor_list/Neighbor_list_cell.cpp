@@ -1,55 +1,95 @@
 #include "Neighbor_list.hpp"
-#include <Kokkos_Core.hpp>
-#include <cmath>
-#include "Input_reader.hpp"
 #include "particles.hpp"
-#include "global.hpp"
-
-void Neighbor_list_cell::init_verlet_list(YAML::Node& doc, particles_instance& particles) {
-    int N = particles.N;
-    int max_neighbors;
-    if (doc["particles"]["MaxNeighbors"]) {
-        max_neighbors = check_and_assign_value<int>(doc["particles"], "MaxNeighbors");
-    } else {
-        max_neighbors = 50; // should be replaced by good estimate
-    }
-
-    // Set cutoff
-    double coul_cutoff = 0.0;
-    double lj_cutoff = 0.0;
-    if (doc["coulomb"]["cutoff"]) {
-        coul_cutoff = check_and_assign_value<double>(doc["coulomb"], "cutoff");
-    }
-    if (doc["LJ"]["cutoff"]) {
-        lj_cutoff = check_and_assign_value<double>(doc["LJ"], "cutoff");
-    }
-    if (coul_cutoff > lj_cutoff) neighbor_cutoff = coul_cutoff;
-    else neighbor_cutoff = lj_cutoff;
-    // square the cutoff and add a skin distance
-    neighbor_cutoff_squared = neighbor_cutoff*neighbor_cutoff*1.2;
-    double skin_distance = std::sqrt(neighbor_cutoff_squared) - neighbor_cutoff;
-    skin_distance_squared = skin_distance * skin_distance;
-    verlet_list = Kokkos::View<int**>("verlet_list", N, max_neighbors);
-    h_verlet_list = Kokkos::create_mirror_view(verlet_list);
-
-    x_last = Kokkos::View<double*[3]>("x_last", N);
-    h_x_last = Kokkos::create_mirror_view(x_last);
-    disp2 = Kokkos::View<double*>("disp2", N);
-    h_disp2 = Kokkos::create_mirror_view(disp2);
-
-    Kokkos::deep_copy(h_verlet_list, 0);
-    Kokkos::deep_copy(verlet_list, h_verlet_list);
-
-    neighbour_count = Kokkos::View<int*>("neighbour_count", N);
-    h_neighbour_count = Kokkos::create_mirror_view(neighbour_count);
-    build(particles);
-    Kokkos::deep_copy(disp2, 0.0);
-}
+#include <algorithm>
+#include <cmath>
 
 void Neighbor_list_cell::build_verlet_list(particles_instance& particles) {
-    Neighbor_list::build_verlet_list(particles);
+    if (particles.bonds_ptr) {
+        Neighbor_list_bonds::build_verlet_list(particles);
+    } else {
+        Neighbor_list::build_verlet_list(particles);
+    }
 }
 
-void Neighbor_list_cell::build_initial_cell_list(particles_instance& particles) {
-    
+void Neighbor_list_cell::build_initial_verlet_list(particles_instance& particles) {
+    build(particles);
+}
+
+void Neighbor_list_cell::build(particles_instance& particles) {
+    auto& x = particles.x;
+    auto& neighbour_count = this->neighbour_count;
+    auto& verlet_list = this->verlet_list;
+    const int N = particles.N;
+    const double cutoff_squared = neighbor_cutoff_squared;
+
+    Kokkos::deep_copy(neighbour_count, 0);
+    Kokkos::deep_copy(verlet_list, 0);
+    if (cutoff_squared == 0.0) {
+        record_build(particles);
+        return;
+    }
+
+    const double cutoff = std::sqrt(cutoff_squared);
+    const Kokkos::Array<double, dim_space> L{particles.L[0], particles.L[1], particles.L[2]};
+    const Kokkos::Array<double, dim_space> ihL{
+        particles.inverse_halved_L[0], particles.inverse_halved_L[1], particles.inverse_halved_L[2]
+    };
+    Kokkos::Array<int, dim_space> cells;
+    Kokkos::Array<int, dim_space> stencil;
+    for (int d = 0; d < dim_space; ++d) {
+        cells[d] = std::max(1, int(L[d] / cutoff));
+        stencil[d] = std::min(3, cells[d]);
+    }
+
+    Kokkos::View<int***> head("cell_head", cells[0], cells[1], cells[2]);
+    Kokkos::View<int*> next("cell_next", N);
+    Kokkos::View<int*[dim_space]> atom_cell("atom_cell", N);
+    Kokkos::deep_copy(head, -1);
+
+    Kokkos::parallel_for(
+        "bin_verlet_particles",
+        Kokkos::RangePolicy(0, N),
+        KOKKOS_LAMBDA(const int i) {
+            for (int d = 0; d < dim_space; ++d) {
+                const double scaled = x(i,d) / L[d];
+                const double wrapped = scaled - Kokkos::floor(scaled);
+                atom_cell(i,d) = Kokkos::min(int(wrapped * cells[d]), cells[d] - 1);
+            }
+            next(i) = Kokkos::atomic_exchange(&head(atom_cell(i,0), atom_cell(i,1), atom_cell(i,2)), i);
+        });
+
+    Kokkos::parallel_for(
+        "populate_cell_verlet_list",
+        Kokkos::RangePolicy(0, N),
+        KOKKOS_LAMBDA(const int i) {
+            const double xi0 = x(i,0), xi1 = x(i,1), xi2 = x(i,2);
+            int count = 0;
+            // Visit each neighboring cell once, even when an axis has fewer than three cells.
+            for (int a = 0; a < stencil[0]; ++a) {
+                const int cx = (atom_cell(i,0) + a - 1 + cells[0]) % cells[0];
+                for (int b = 0; b < stencil[1]; ++b) {
+                    const int cy = (atom_cell(i,1) + b - 1 + cells[1]) % cells[1];
+                    for (int c = 0; c < stencil[2]; ++c) {
+                        const int cz = (atom_cell(i,2) + c - 1 + cells[2]) % cells[2];
+                        for (int j = head(cx,cy,cz); j != -1; j = next(j)) {
+                            if (j <= i) continue;
+                            double dx = xi0 - x(j,0);
+                            dx -= int(dx * ihL[0]) * L[0];
+                            double dy = xi1 - x(j,1);
+                            dy -= int(dy * ihL[1]) * L[1];
+                            double dz = xi2 - x(j,2);
+                            dz -= int(dz * ihL[2]) * L[2];
+
+                            if (dx*dx + dy*dy + dz*dz >= cutoff_squared) continue;
+                            if (count >= verlet_list.extent(1)) {
+                                Kokkos::abort("Verlet list capacity exceeded. Increase particles.MaxNeighbors.");
+                            }
+                            verlet_list(i,count++) = j;
+                        }
+                    }
+                }
+            }
+            neighbour_count(i) = count;
+        });
+    record_build(particles);
 }

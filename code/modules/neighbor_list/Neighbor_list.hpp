@@ -33,7 +33,7 @@ public:
     void init_verlet_list(YAML::Node& doc, particles_instance& particles);
     struct Tag_build_verlet_list {};
     virtual void build_verlet_list(particles_instance& particles);
-    void build(particles_instance& particles);
+    virtual void build(particles_instance& particles);
 
     virtual ~Neighbor_list() = default;
 
@@ -46,15 +46,15 @@ class Neighbor_list_bonds : public Neighbor_list {
 public:
     struct Tag_verlet_remove_bonds {};
     void build_verlet_list(particles_instance& particles) override;
-    void build_initial_verlet_list(particles_instance& particles);
+    virtual void build_initial_verlet_list(particles_instance& particles);
     void remove_bonds(particles_instance& particles);
 };
 
-class Neighbor_list_cell : public Neighbor_list {
+class Neighbor_list_cell : public Neighbor_list_bonds {
 public:
     void build_verlet_list(particles_instance& particles) override;
-    void build_initial_cell_list(particles_instance& particles);
-    void init_verlet_list(YAML::Node& doc, particles_instance& particles);
+    void build_initial_verlet_list(particles_instance& particles) override;
+    void build(particles_instance& particles) override;
 };
 
 #endif
