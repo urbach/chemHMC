@@ -8,16 +8,23 @@
 #include "potentials/non_bonded_interactions/coulomb_ewald.hpp"
 #include "potentials/non_bonded_interactions/coulomb_pppm.hpp"
 #include "potentials/non_bonded_interactions/coulomb_direct.hpp"
+#ifdef CHEMHMC_HAS_MLIAP
 #include "potentials/MLIAP/mliap.hpp"
+#endif
+#ifdef CHEMHMC_HAS_MBX
 #include "potentials/MBX/MBX.hpp"
+#endif
+#ifdef CHEMHMC_HAS_DEEPMD
 #include "potentials/DeePMD/DeePMD.hpp"
+#endif
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
-#include <iostream>
 #include <array>
 #include <algorithm>
-#include <torch/script.h>
 
 Input_reader::Input_reader(params_class* params, integrator_type*& integrator,particles_instance*& particles, Calc_Manager*& target_calc_manager
                             , Calc_Manager*& proposal_calc_manager) 
@@ -626,19 +633,31 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
     }
 
     if (hamiltonian["MLIAP"]) {
+#ifdef CHEMHMC_HAS_MLIAP
         std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(hamiltonian["MLIAP"]);
         target_calc_manager_ptr->addCalc(mliapCalc);
         UseNeighborList = true;
+#else
+        throw std::runtime_error("This build lacks MLIAP support. Reconfigure with -DCHEMHMC_ENABLE_MLIAP=ON.");
+#endif
     }
 
     if (hamiltonian["MBX"]) {
+#ifdef CHEMHMC_HAS_MBX
         std::shared_ptr<Calc> mbxCalc = std::make_shared<MBX>(hamiltonian["MBX"]);
         target_calc_manager_ptr->addCalc(mbxCalc);
+#else
+        throw std::runtime_error("This build lacks MBX support. Reconfigure with -DCHEMHMC_ENABLE_MBX=ON.");
+#endif
     }
 
     if (hamiltonian["DeePMD"]) {
+#ifdef CHEMHMC_HAS_DEEPMD
         std::shared_ptr<Calc> deepmdCalc = std::make_shared<DeePMD>(hamiltonian["DeePMD"]);
         target_calc_manager_ptr->addCalc(deepmdCalc);
+#else
+        throw std::runtime_error("This build lacks DeePMD support. Reconfigure with -DCHEMHMC_ENABLE_DEEPMD=ON.");
+#endif
     }
 
     double target_cutoff = particles_ptr->cutoff;
@@ -730,19 +749,31 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         }
 
         if (proposal_hamiltonian["MLIAP"]) {
+#ifdef CHEMHMC_HAS_MLIAP
             std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(proposal_hamiltonian["MLIAP"]);
             proposal_calc_manager_ptr->addCalc(mliapCalc);
             UseNeighborList = true;
+#else
+            throw std::runtime_error("This build lacks MLIAP support. Reconfigure with -DCHEMHMC_ENABLE_MLIAP=ON.");
+#endif
         }
 
         if (proposal_hamiltonian["MBX"]) {
+#ifdef CHEMHMC_HAS_MBX
             std::shared_ptr<Calc> mbxCalc = std::make_shared<MBX>(proposal_hamiltonian["MBX"]);
             proposal_calc_manager_ptr->addCalc(mbxCalc);
+#else
+            throw std::runtime_error("This build lacks MBX support. Reconfigure with -DCHEMHMC_ENABLE_MBX=ON.");
+#endif
         }
 
         if (proposal_hamiltonian["DeePMD"]) {
+#ifdef CHEMHMC_HAS_DEEPMD
             std::shared_ptr<Calc> deepmdCalc = std::make_shared<DeePMD>(proposal_hamiltonian["DeePMD"]);
             proposal_calc_manager_ptr->addCalc(deepmdCalc);
+#else
+            throw std::runtime_error("This build lacks DeePMD support. Reconfigure with -DCHEMHMC_ENABLE_DEEPMD=ON.");
+#endif
         }
         proposal_cutoff = particles_ptr->cutoff;
     }
