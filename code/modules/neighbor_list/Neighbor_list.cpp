@@ -14,19 +14,17 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
     }
 
     // Set cutoff
-    double coul_cutoff = 0.0;
-    double lj_cutoff = 0.0;
-    if (doc["coulomb"]["cutoff"]) {
-        coul_cutoff = check_and_assign_value<double>(doc["coulomb"], "cutoff");
+    neighbor_cutoff = 0.0;
+    for (const char* key : {"Hamiltonian", "Proposal_Hamiltonian"}) {
+        YAML::Node hamiltonian = doc[key];
+        if (!hamiltonian) continue;
+        for (const char* interaction : {"coulomb", "LJ", "MLIAP"}) {
+            if (hamiltonian[interaction] && hamiltonian[interaction]["cutoff"]) {
+                double cutoff = check_and_assign_value<double>(hamiltonian[interaction], "cutoff");
+                if (cutoff > neighbor_cutoff) neighbor_cutoff = cutoff;
+            }
+        }
     }
-    if (doc["LJ"]["cutoff"]) {
-        lj_cutoff = check_and_assign_value<double>(doc["LJ"], "cutoff");
-    }
-    if (doc["MLIAP"]["cutoff"]) {
-        lj_cutoff = check_and_assign_value<double>(doc["MLIAP"], "cutoff");
-    }
-    if (coul_cutoff > lj_cutoff) neighbor_cutoff = coul_cutoff;
-    else neighbor_cutoff = lj_cutoff;
     // square the cutoff and add a skin distance
     double skin_distance = neighbor_cutoff * 0.1;
     neighbor_cutoff_squared = (neighbor_cutoff + skin_distance) * (neighbor_cutoff + skin_distance);
@@ -36,9 +34,6 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
 
     x_last = Kokkos::View<double*[3]>("x_last", N);
     h_x_last = Kokkos::create_mirror_view(x_last);
-
-    disp2 = Kokkos::View<double*>("disp2", N);
-    h_disp2 = Kokkos::create_mirror_view(disp2);
 
     Kokkos::deep_copy(h_verlet_list, 0);
     Kokkos::deep_copy(verlet_list, h_verlet_list);
@@ -50,12 +45,12 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
     h_neighbour_count = Kokkos::create_mirror_view(neighbour_count);
 
     build(particles);
-    Kokkos::deep_copy(x_last, particles.x);
-    Kokkos::deep_copy(disp2, 0.0);
 }
 
 void Neighbor_list::build_verlet_list(particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer neighbor_timer;
+#endif
     // First check if atoms have moved sufficiently since last build, if not,
     // we can skip a new build. The list contains all pairs closer than cutoff + skin
     // at build time, so it stays complete as long as no atom has moved more than
@@ -65,9 +60,15 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
     const double ihL0 = particles.inverse_halved_L[0];
     const double ihL1 = particles.inverse_halved_L[1];
     const double ihL2 = particles.inverse_halved_L[2];
+    if (L0 != built_L_[0] || L1 != built_L_[1] || L2 != built_L_[2]) {
+        build(particles);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
+        time_list_build += neighbor_timer.seconds();
+#endif
+        return;
+    }
     auto x     = particles.x;
     auto xlast = x_last;
-    auto disp  = disp2;
 
     double max_disp2 = 0.0;
     Kokkos::parallel_reduce(
@@ -96,7 +97,9 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
         Kokkos::deep_copy(disp2, 0.0);
     }
 
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_list_build += neighbor_timer.seconds();
+#endif
 }
 
 void Neighbor_list::build(particles_instance& particles) {
@@ -155,7 +158,16 @@ void Neighbor_list::build(particles_instance& particles) {
                     }
                 });
         });
-    // Copy to x_last so we can compare future steps to this build
+    record_build(particles);
+}
+
+void Neighbor_list::record_build(const particles_instance& particles) {
+    if (x_last.extent(0) != particles.x.extent(0)) {
+        x_last = Kokkos::View<double*[3]>("x_last", particles.N);
+        h_x_last = Kokkos::create_mirror_view(x_last);
+    }
     Kokkos::deep_copy(x_last, particles.x);
-    list_used = false; // since new list hasnt been used yet
+    for (int d = 0; d < dim_space; ++d) built_L_[d] = particles.L[d];
+    ++generation;
+    list_used = false;
 }

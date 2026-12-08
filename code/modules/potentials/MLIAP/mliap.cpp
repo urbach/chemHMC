@@ -1,5 +1,5 @@
 #include "mliap.hpp"
-#include <torch/script.h>
+#include <cmath>
 #include "global.hpp"
 
 const std::unordered_map<std::string, int64_t> element_to_atomic = {
@@ -27,244 +27,140 @@ torch::Tensor labels_to_species(const std::vector<std::string>& labels, torch::D
     return species.to(device);
 }
 
+MLIAP::MLIAP(const YAML::Node& node) {
+    if (node["model_path"]) model_path = node["model_path"].as<std::string>();
+    if (node["device"]) device_str = node["device"].as<std::string>();
+    if (node["cutoff"]) configured_cutoff_ = node["cutoff"].as<double>();
+}
+
 void MLIAP::init(const particles_instance& particles) {
     N_at = particles.N;
-
-    // Load module
+    evaluation_x_ = Kokkos::create_mirror(particles.x);
     device_ = torch::Device(device_str);
-    module_ = torch::jit::load(model_path);
-    module_.to(device_);
+    module_ = torch::jit::load(model_path, device_);
     module_.eval();
-    module_.setattr("compute_forces", true);
+    module_.setattr("compute_forces", false);
     module_.setattr("compute_stress", false);
-    //module_ = torch::jit::optimize_for_inference(module_);
 
-    // Enable forces
-    if (module_.hasattr("compute_forces")) {
-        std::cout << "Has compute_forces attribute." << std::endl;
-    } else {
-        std::cout << "No compute_forces attribute." << std::endl;
+    model_cutoff_ = configured_cutoff_;
+    for (const char* attribute : {"cutoff", "r_max"}) {
+        if (!module_.hasattr(attribute)) continue;
+        auto value = module_.attr(attribute);
+        model_cutoff_ = value.isTensor() ? value.toTensor().item<double>() : value.toScalar().toDouble();
+        break;
     }
-    particles.neighbor_list->list_used = false;
+    if (!std::isfinite(model_cutoff_) || model_cutoff_ <= 0.0) {
+        throw std::runtime_error("MLIAP requires a positive model cutoff or an explicit cutoff in its YAML configuration.");
+    }
+    if (!particles.neighbor_list || particles.neighbor_list->neighbor_cutoff < model_cutoff_) {
+        throw std::runtime_error("MLIAP requires a neighbor-list cutoff at least as large as the model cutoff.");
+    }
+    graph_neighbors_ = nullptr;
+    edge_index_cpu_ = torch::Tensor();
+    edge_index_ = torch::Tensor();
+}
+
+void MLIAP::update_graph(const particles_instance& particles) {
+    auto& neighbors = *particles.neighbor_list;
+    if (edge_index_.defined() && graph_neighbors_ == &neighbors && graph_generation_ == neighbors.generation) return;
+
+    Kokkos::deep_copy(neighbors.h_verlet_list, neighbors.verlet_list);
+    Kokkos::deep_copy(neighbors.h_neighbour_count, neighbors.neighbour_count);
+    Kokkos::deep_copy(neighbors.h_x_last, neighbors.x_last);
+
+    // Keep the shared list's full skin, measured from its build positions.
+    const double graph_cutoff = model_cutoff_ + std::sqrt(neighbors.skin_distance_squared);
+    const double graph_cutoff_squared = graph_cutoff * graph_cutoff;
+    std::vector<int64_t> row_src;
+    std::vector<int64_t> row_dst;
+    for (int64_t i = 0; i < N_at; ++i) {
+        for (int j = 0; j < neighbors.h_neighbour_count(i); ++j) {
+            int64_t neighbor = neighbors.h_verlet_list(i, j);
+            double r2 = 0.0;
+            for (int d = 0; d < dim_space; ++d) {
+                double dx = neighbors.h_x_last(neighbor, d) - neighbors.h_x_last(i, d);
+                dx -= std::round(dx / particles.L[d]) * particles.L[d];
+                r2 += dx * dx;
+            }
+            if (r2 >= graph_cutoff_squared) continue;
+            row_src.push_back(i);
+            row_dst.push_back(neighbor);
+            row_src.push_back(neighbor);
+            row_dst.push_back(i);
+        }
+    }
+    const int64_t n_edges = row_src.size();
+    auto edge_index_cpu = torch::empty({2, n_edges}, torch::TensorOptions().dtype(torch::kInt64));
+    auto edges = edge_index_cpu.accessor<int64_t, 2>();
+    for (int64_t edge = 0; edge < n_edges; ++edge) {
+        edges[0][edge] = row_src[edge];
+        edges[1][edge] = row_dst[edge];
+    }
+    auto edge_index = edge_index_cpu.to(device_);
+    edge_index_cpu_ = edge_index_cpu;
+    edge_index_ = edge_index;
+    graph_neighbors_ = &neighbors;
+    graph_generation_ = neighbors.generation;
+}
+
+c10::impl::GenericDict MLIAP::evaluate(const particles_instance& particles, bool compute_forces) {
+    Kokkos::deep_copy(evaluation_x_, particles.x);
+    auto coordinates_cpu = torch::empty({N_at, 3}, torch::TensorOptions().dtype(torch::kFloat32));
+    auto coordinates_access = coordinates_cpu.accessor<float, 2>();
+    for (int64_t i = 0; i < N_at; ++i) {
+        for (int d = 0; d < dim_space; ++d) coordinates_access[i][d] = static_cast<float>(evaluation_x_(i, d));
+    }
+    update_graph(particles);
+
+    const int64_t n_edges = edge_index_cpu_.size(1);
+    auto shifts_cpu = torch::empty({n_edges, 3}, coordinates_cpu.options());
+    auto shifts_access = shifts_cpu.accessor<float, 2>();
+    auto edges = edge_index_cpu_.accessor<int64_t, 2>();
+    for (int64_t edge = 0; edge < n_edges; ++edge) {
+        for (int d = 0; d < dim_space; ++d) {
+            double dx = evaluation_x_(edges[1][edge], d) - evaluation_x_(edges[0][edge], d);
+            shifts_access[edge][d] = static_cast<float>(-std::round(dx / particles.L[d]) * particles.L[d]);
+        }
+    }
+    auto cell_cpu = torch::zeros({1, 3, 3}, coordinates_cpu.options());
+    auto cell_access = cell_cpu.accessor<float, 3>();
+    for (int d = 0; d < dim_space; ++d) cell_access[0][d][d] = static_cast<float>(particles.L[d]);
+
+    std::vector<torch::jit::IValue> inputs;
+    inputs.reserve(8);
+    inputs.push_back(coordinates_cpu.to(device_));
+    inputs.push_back(labels_to_species(particles.label_xyz, device_));
+    inputs.push_back(edge_index_);
+    inputs.push_back(torch::zeros({N_at}, torch::TensorOptions().dtype(torch::kInt64).device(device_)));
+    inputs.push_back(shifts_cpu.to(device_));
+    inputs.push_back(cell_cpu.to(device_));
+    inputs.push_back(c10::IValue());
+    inputs.push_back(c10::IValue());
+
+    module_.setattr("compute_forces", compute_forces);
+    auto output = module_.forward(inputs);
+    if (!output.isGenericDict()) throw std::runtime_error("Expected MLIAP forward to return a dict.");
+    return output.toGenericDict();
 }
 
 double MLIAP::potential(const particles_instance& particles) {
-    try
-    {
-        auto dtype = torch::kFloat32;
-        torch::Tensor coordinates_cpu = torch::empty({N_at, 3}, torch::TensorOptions().dtype(dtype).device(torch::kCPU));
-        auto accessor = coordinates_cpu.accessor<float, 2>();
-
-        for (int i = 0; i < N_at; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                accessor[i][j] = static_cast<float>(particles.h_x(i, j));
-            }
-        }
-
-        torch::Tensor coordinates = coordinates_cpu.to(device_);
-        torch::Tensor species = labels_to_species(particles.label_xyz, device_);
-
-        // Edge index shape: (2, N_edge)
-        std::vector<int64_t> row_src_vec;
-        std::vector<int64_t> row_dst_vec;
-        //if (!particles.neighbor_list->list_used)
-        //{
-            auto& verlet_list = particles.neighbor_list->h_verlet_list;
-            Kokkos::deep_copy(verlet_list,particles.neighbor_list->verlet_list);
-            auto& neighbour_count = particles.neighbor_list->h_neighbour_count;
-            Kokkos::deep_copy(neighbour_count,particles.neighbor_list->neighbour_count);
-
-            for (int64_t i = 0; i < N_at; ++i) {
-                int64_t num_neighbors = neighbour_count(i);
-                for (int64_t j = 0; j < num_neighbors; ++j) {
-                    int64_t neighbor = verlet_list(i, j);
-                    row_src_vec.push_back(i);
-                    row_dst_vec.push_back(neighbor);
-                    // duplicate edges
-                    row_src_vec.push_back(neighbor);
-                    row_dst_vec.push_back(i);
-                }
-            }
-            particles.neighbor_list->list_used = true;
-        //}
-        int64_t N_edge = static_cast<int64_t>(row_src_vec.size());
-        torch::Tensor edge_index = torch::stack({
-                torch::from_blob(row_src_vec.data(), {N_edge}, torch::TensorOptions().dtype(torch::kInt64)).clone(),
-                torch::from_blob(row_dst_vec.data(), {N_edge}, torch::TensorOptions().dtype(torch::kInt64)).clone()
-            }, 0).to(device_);
-        // Batch shape: (N_at,) all zeros for single structure
-        torch::Tensor batch = torch::zeros({N_at}, torch::TensorOptions().dtype(torch::kInt64).device(device_));
-
-
-        // No periodic boundary conditions -> shifts=None, cell=None
-        // In TorchScript, optional IValues are represented by c10::optional<torch::Tensor> (or just omit).
-        // We'll push IValue() (None) for these.
-        c10::IValue shifts = c10::IValue();
-        //c10::IValue cell = c10::IValue();
-        c10::IValue atom_mask = c10::IValue();
-        c10::IValue dataset_index = c10::IValue();
-
-        const float Lx = particles.L[0];
-        const float Ly = particles.L[1];
-        const float Lz = particles.L[2];
-
-        // Set cell for periodic boundary conditions
-        auto cell_cpu = torch::tensor(
-            {{{Lx, 0.0f, 0.0f},
-            {0.0f, Ly, 0.0f},
-            {0.0f, 0.0f, Lz}}},
-            torch::TensorOptions().dtype(torch::kFloat32));
-        torch::Tensor cell_t = cell_cpu.to(device_);
-        c10::IValue cell = cell_t;
-
-        std::vector<torch::jit::IValue> inputs;
-        inputs.reserve(8);
-        inputs.push_back(coordinates);
-        inputs.push_back(species);
-        inputs.push_back(edge_index);
-        inputs.push_back(batch);
-        inputs.push_back(shifts);        // None
-        inputs.push_back(cell);          // None
-        inputs.push_back(atom_mask);     // None
-        inputs.push_back(dataset_index); // None
-
-        // Forward pass
-        auto out_ivalue = module_.forward(inputs);
-
-        if (!out_ivalue.isGenericDict()) {
-            throw std::runtime_error("Expected forward to return a dict.");
-        }
-
-        auto out_dict = out_ivalue.toGenericDict();
-
-        // Retrieve outputs
-        torch::Tensor energy;
-        double V = 0.0;
-        if (out_dict.contains("energy")) {
-            auto t = out_dict.at("energy").toTensor().to(torch::kCPU);  // or .cpu()
-            V = t.item<double>();
-        }
-        return V*evtointernal;
-    } catch (const c10::Error& e) {
-        std::cerr << "TorchScript error: " << e.what() << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "Exception: " << e.what() << std::endl;}
-    return 0.0;
+    auto output = evaluate(particles, false);
+    return output.at("energy").toTensor().item<double>() * evtointernal;
 }
 
 void tensor_forces_to_kokkos(const torch::Tensor& forces_in, type_f& f) {
     torch::Tensor t = forces_in.to(torch::kCPU);
-
-    // Convert to double and make contiguous
     if (t.dtype() != torch::kFloat64) t = t.to(torch::kFloat64);
     if (!t.is_contiguous()) t = t.contiguous();
-
     const double* src = t.data_ptr<double>();
-
-    // copy values to force view
     for (int64_t i = 0; i < f.extent(0); ++i) {
-        f(i, 0) = - src[i * 3 + 0] * evtointernal;
-        f(i, 1) = - src[i * 3 + 1] * evtointernal;
-        f(i, 2) = - src[i * 3 + 2] * evtointernal;
+        f(i, 0) = -src[i * 3 + 0] * evtointernal;
+        f(i, 1) = -src[i * 3 + 1] * evtointernal;
+        f(i, 2) = -src[i * 3 + 2] * evtointernal;
     }
 }
 
 void MLIAP::force(const particles_instance& particles, type_f& f) {
-    try
-    {
-        auto dtype = torch::kFloat32;
-        // Coordinates shape: (N_at, 3)
-        
-        torch::Tensor coordinates_cpu = torch::empty({N_at,3}, torch::TensorOptions().dtype(dtype).device(torch::kCPU));
-        {
-            auto acc = coordinates_cpu.accessor<float,2>();
-            for (int i=0;i<N_at;++i)
-                for (int j=0;j<3;++j)
-                    acc[i][j] = static_cast<float>(particles.h_x(i,j));
-        }
-        torch::Tensor coordinates = coordinates_cpu.to(device_);
-
-        // Species shape: (N_at,)  (atomic numbers, e.g., 1=H, 6=C, 8=O)
-        // torch::Tensor species = torch::tensor({1, 1, 8}, torch::TensorOptions().dtype(torch::kInt64)).to(device);
-        torch::Tensor species = labels_to_species(particles.label_xyz, device_);
-
-        // Edge index shape: (2, N_edge).
-        std::vector<int64_t> row_src_vec;
-        std::vector<int64_t> row_dst_vec;
-        //if (!particles.neighbor_list->list_used)
-        //{
-            auto& verlet_list = particles.neighbor_list->h_verlet_list;
-            Kokkos::deep_copy(verlet_list,particles.neighbor_list->verlet_list);
-            auto& neighbour_count = particles.neighbor_list->h_neighbour_count;
-            Kokkos::deep_copy(neighbour_count,particles.neighbor_list->neighbour_count);
-
-            for (int64_t i = 0; i < N_at; ++i) {
-                int64_t num_neighbors = neighbour_count(i);
-                for (int64_t j = 0; j < num_neighbors; ++j) {
-                    int64_t neighbor = verlet_list(i, j);
-                    row_src_vec.push_back(i);
-                    row_dst_vec.push_back(neighbor);
-                    // duplicate edges
-                    row_src_vec.push_back(neighbor);
-                    row_dst_vec.push_back(i);
-                }
-            }
-            particles.neighbor_list->list_used = true;
-        //}
-        int64_t N_edge = static_cast<int64_t>(row_src_vec.size());
-        torch::Tensor edge_index = torch::stack({
-                torch::from_blob(row_src_vec.data(), {N_edge}, torch::TensorOptions().dtype(torch::kInt64)).clone(),
-                torch::from_blob(row_dst_vec.data(), {N_edge}, torch::TensorOptions().dtype(torch::kInt64)).clone()
-            }, 0).to(device_);
-
-        // Batch shape: (N_at,) all zeros for single structure
-        torch::Tensor batch = torch::zeros({N_at}, torch::TensorOptions().dtype(torch::kInt64).device(device_));
-
-        // No periodic boundary conditions -> shifts=None, cell=None
-        // In TorchScript, optional IValues are represented by c10::optional<torch::Tensor> (or just omit).
-        // We'll push IValue() (None) for these.
-        c10::IValue shifts = c10::IValue();
-        //c10::IValue cell = c10::IValue();
-        c10::IValue atom_mask = c10::IValue();
-        c10::IValue dataset_index = c10::IValue();
-
-        const float Lx = particles.L[0];
-        const float Ly = particles.L[1];
-        const float Lz = particles.L[2];
-
-        // Set cell for periodic boundary conditions
-        auto cell_cpu = torch::tensor(
-            {{{Lx, 0.0f, 0.0f},
-            {0.0f, Ly, 0.0f},
-            {0.0f, 0.0f, Lz}}},
-            torch::TensorOptions().dtype(torch::kFloat32));
-        torch::Tensor cell_t = cell_cpu.to(device_);
-        c10::IValue cell = cell_t;
-
-        std::vector<torch::jit::IValue> inputs;
-        inputs.reserve(8);
-        inputs.push_back(coordinates);
-        inputs.push_back(species);
-        inputs.push_back(edge_index);
-        inputs.push_back(batch);
-        inputs.push_back(shifts);        // None
-        inputs.push_back(cell);          // None
-        inputs.push_back(atom_mask);     // None
-        inputs.push_back(dataset_index); // None
-        // Forward pass
-        auto out_ivalue = module_.forward(inputs);
-
-        if (!out_ivalue.isGenericDict()) {
-            throw std::runtime_error("Expected forward to return a dict.");
-        }
-
-        auto out_dict = out_ivalue.toGenericDict();
-        torch::Tensor forces;
-        forces = out_dict.at("forces").toTensor().to(torch::kCPU);
-        tensor_forces_to_kokkos(forces, f);
-    } catch (const c10::Error& e) {
-        std::cerr << "TorchScript error: " << e.what() << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "Exception: " << e.what() << std::endl;
-    }
+    auto output = evaluate(particles, true);
+    tensor_forces_to_kokkos(output.at("forces").toTensor(), f);
 }

@@ -8,7 +8,7 @@
 #include <iomanip>
 #include "yaml-cpp/yaml.h"
 #include "global.hpp"
-#include "bonds.hpp"
+#include "../modules/potentials/molecules/bonds.hpp"
 #include "Parameters.hpp"
 #include "../modules/neighbor_list/Neighbor_list.hpp"
 #include <Kokkos_Core.hpp>
@@ -25,14 +25,15 @@ public:
     int seed;
     double coeff_p;
     double L[dim_space];
-    double inverse_L[dim_space];
-    double inverse_halved_L[dim_space];
+    double inverse_L[dim_space];    // 1/L
+    double inverse_halved_L[dim_space]; // 2/L
     double beta;
     double sbeta;// sqrt(beta)
     double cutoff;
     double cutoff_squared;
     std::string name_xyz;
     bool neighbor_list_used = false;
+    int number_of_molecules = 0;
 
     type_x  x;      ///< Kokkos view containing the positions
     type_p  p;      ///< Kokkos view containing the momenta
@@ -60,12 +61,17 @@ public:
     Kokkos::View<double**>::HostMirror h_sigma_mat; ///< host mirror of sigma_mat
     Kokkos::View<double*> coeff_x;    ///< list of coefficients for the position calculation
     Kokkos::View<double*>::HostMirror h_coeff_x;    ///< host mirror of coeff_x
+    Kokkos::View<int*> mol_id; ///< mapping from atom id to molecule id
+    Kokkos::View<int*> h_mol_id; ///< host mirror of mol_id
+
+
     double T;   ///< temperature
 
     // file interaction
     void print_xyz(params_class params, int traj, double K, double V);
     void print_deltaE(params_class params, int traj, double deltaE);
     void print_force(params_class params, int traj);
+    void print_xyz_and_momenta(params_class params, int traj, double K, double V);
 
     // initialization related stuff
     struct check_in_volume {};

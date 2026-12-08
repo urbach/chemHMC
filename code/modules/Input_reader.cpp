@@ -2,21 +2,33 @@
 #include "Parameters.hpp"
 #include "Calc_Manager.hpp"
 #include "Calc.hpp"
-#include "bonds.hpp"
 #include "../modules/neighbor_list/Neighbor_list.hpp"
 #include "potentials/non_bonded_interactions/LJ.hpp"
 #include "atom.hpp"
 #include "potentials/non_bonded_interactions/coulomb_ewald.hpp"
 #include "potentials/non_bonded_interactions/coulomb_direct.hpp"
+#ifdef CHEMHMC_HAS_MLIAP
+#include "potentials/MLIAP/mliap.hpp"
+#endif
+#ifdef CHEMHMC_HAS_MBX
+#include "potentials/MBX/MBX.hpp"
+#endif
+#ifdef CHEMHMC_HAS_DEEPMD
+#include "potentials/DeePMD/DeePMD.hpp"
+#endif
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
-#include <iostream>
 #include <array>
 #include <algorithm>
 
-Input_reader::Input_reader(params_class* params, integrator_type*& integrator,particles_instance*& particles, Calc_Manager*& calc_manager) 
-                : params_ptr(params), integrator_ptr(integrator), particles_ptr(particles), calc_manager_ptr(calc_manager) {
+Input_reader::Input_reader(params_class* params, integrator_type*& integrator,particles_instance*& particles, Calc_Manager*& target_calc_manager
+                            , Calc_Manager*& proposal_calc_manager) 
+                            : params_ptr(params), integrator_ptr(integrator), particles_ptr(particles), target_calc_manager_ptr(target_calc_manager), 
+                            proposal_calc_manager_ptr(proposal_calc_manager) {
     if (!params) {
         throw std::runtime_error("Error: Null pointer passed as params to Input_reader constructor.");
     }
@@ -73,6 +85,35 @@ void Input_reader::parse_input(int argc, char** argv) {
     assign_ids();
     read_xyz();
     populate_calc_list(doc);
+    if (doc["lammps_data_file"] && params_ptr->hb_momenta) {
+        std::ifstream infile(doc["lammps_data_file"].as<std::string>());
+        std::string line;
+        bool inVelocitySection = false;
+        int velocity_count = 0;
+        while (std::getline(infile, line)) {
+            if (line.find("Velocities") != std::string::npos) {
+                inVelocitySection = true;
+                continue;
+            }
+            if (inVelocitySection) {
+                std::istringstream iss(line);
+                int id;
+                double vx, vy, vz;
+                if (iss >> id >> vx >> vy >> vz) {
+                    id -= 1;
+                    double m = particles_ptr->h_atom_type_list(particles_ptr->h_id(id)).mass;
+                    particles_ptr->h_p(id,0) = m*vx;
+                    particles_ptr->h_p(id,1) = m*vy;
+                    particles_ptr->h_p(id,2) = m*vz;
+                    if (++velocity_count == particles_ptr->N) break;
+                }
+            }
+        }
+        if (inVelocitySection) {
+            Kokkos::deep_copy(particles_ptr->p, particles_ptr->h_p);
+            params_ptr->hb_momenta = false;
+        }
+    }
 }
 
 void Input_reader::parse_simulation_parameters(YAML::Node& doc) {
@@ -98,14 +139,21 @@ void Input_reader::parse_simulation_parameters(YAML::Node& doc) {
     if (doc["start_configuration_file"]) 
     {   // positions may also be read from lammps datafile
         params_ptr->start_configuration_file = check_and_assign_value<std::string>(doc, "start_configuration_file");
-    } else {
-        Kokkos::abort("Since x is initialized via the start_conf_file, one has to be provided for now");
     }
     std::string simulation_type = check_and_assign_value<std::string>(doc, "simulation_type");
     if (simulation_type == "MD") MD = true;
 
-    // The number of particles is read from the start configuration (or LAMMPS data file)
-    // in get_number_of_particles(); the output file does not need to exist beforehand.
+    // Read number of particles from the starting configuration
+    std::ifstream xyz_file(params_ptr->nameout);
+    std::string line;
+    if (std::getline(xyz_file, line)) {
+        params_ptr->N = std::atoi(line.c_str());
+        std::cout << "Number of particles (N) read from .xyz file: " << params_ptr->N << std::endl;
+    } else {
+        std::cerr << "Error: Could not read the first line of file " << params_ptr->nameout << std::endl;
+        throw std::runtime_error("File read error");
+    }
+    xyz_file.close();
     // Check output file
     params_ptr->fileout = fopen(params_ptr->nameout.c_str(), "ab");
     if (params_ptr->fileout == NULL || params_ptr->nameout.length() <= 0 || params_ptr->nameout.compare("null") == 0) {
@@ -222,8 +270,10 @@ void Input_reader::parse_particles_options(YAML::Node& doc) {
     particles_ptr->T = check_and_assign_value<double>(doc["particles"], "temperature");
     particles_ptr->beta = 1/(kB*particles_ptr->T);
     particles_ptr->sbeta = sqrt(particles_ptr->beta);
-    particles_ptr->start_configuration_file = check_and_assign_value<std::string>(doc, "start_configuration_file");
-
+    if (doc["start_configuration_file"]) 
+    { 
+        particles_ptr->start_configuration_file = check_and_assign_value<std::string>(doc, "start_configuration_file");
+    }
     particles_ptr->L[0] = params_ptr->L[0];
     particles_ptr->L[1] = params_ptr->L[1];
     particles_ptr->L[2] = params_ptr->L[2];
@@ -276,8 +326,89 @@ void Input_reader::get_number_of_particles() {
 }
 
 void Input_reader::assign_ids() {
-    // this function reads in the atom types from the start_configuration_file
+    // This function reads in the atom types from the start_configuration_file
     // and assigns each an atom_type_id defined in the atom_type_list.
+    // If we have a lammps datafile we need to assign ids via type ids.
+    // This function assumes the "atom_style full" format.
+    if (doc["lammps_data_file"]) 
+    {
+        std::ifstream infile(doc["lammps_data_file"].as<std::string>());
+        if (!infile.is_open()) {
+            std::cerr << "Error opening LAMMPS data file: "
+                      << doc["lammps_data_file"].as<std::string>() << "\n";
+            Kokkos::abort("abort");
+        }
+
+        std::string line;
+        bool inAtomSection = false;
+        while (std::getline(infile, line)) {
+            if (line.find("Atoms") != std::string::npos) {
+                inAtomSection = true;
+                break;
+            }
+        }
+        if (!inAtomSection) {
+            std::cerr << "Error: 'Atoms' section not found in LAMMPS data file\n";
+            Kokkos::abort("abort");
+        }
+
+        // Skip one line after section title
+        std::getline(infile, line);
+
+        for (int i = 0; i < particles_ptr->N; ++i) {
+            if (!std::getline(infile, line)) {
+                std::cerr << "Error: unexpected end of file while reading Atoms section\n";
+                Kokkos::abort("abort");
+            }
+            std::istringstream iss(line);
+            int id, type, molecule_id;
+            double x, y, z, charge;
+
+            if (!(iss >> id >> molecule_id >> type >> charge >> x >> y >> z)) {
+                std::cerr << "Error parsing atom line " << (i + 1) << " in Atoms section\n";
+                Kokkos::abort("abort");
+            }
+
+            id -= 1; // zero-based indexing
+            if (id < 0 || id >= particles_ptr->N) {
+                std::cerr << "Bad atom id " << (id + 1) << " (N=" << particles_ptr->N << ")\n";
+                Kokkos::abort("abort");
+            }
+            int type_id = type - 1;
+
+            // Validate
+            if (type_id < 0 || static_cast<size_t>(type_id) >= particles_ptr->h_atom_type_list.extent(0)) {
+                std::cerr << "Bad atom type " << type
+                          << " (atom_type_list size=" << particles_ptr->h_atom_type_list.extent(0) << ")\n";
+                Kokkos::abort("abort");
+            }
+
+            particles_ptr->h_id(id) = type_id;
+
+            // we also read the molecule ids now
+            molecule_id -= 1;
+            particles_ptr->h_mol_id(id) = molecule_id;
+            // and save the largest read molecule id + 1 as number of molecules.
+            // We cannot just save the last read molid because the ids might not be sorted.
+            // If there are any mol_ids inbetween 0 and max missing (e.g. deleted molecules from previous run)
+            // the program will just break ;)
+            if (molecule_id > particles_ptr->number_of_molecules) particles_ptr->number_of_molecules = molecule_id;
+        }
+        particles_ptr->number_of_molecules++; // increment since mol ids are 0-based
+        // Verify all assigned
+        for (int i = 0; i < particles_ptr->N; ++i) {
+            if (particles_ptr->h_id(i) < 0) {
+                std::cerr << "Error: atom " << i << " did not get an id assigned from LAMMPS data file\n";
+                Kokkos::abort("abort");
+            }
+        }
+
+        infile.close();
+        Kokkos::deep_copy(particles_ptr->id, particles_ptr->h_id);
+        Kokkos::deep_copy(particles_ptr->mol_id, particles_ptr->h_mol_id);
+        return;
+    }
+    // if we have a normal .xyz file we need to assign ids by comparing labels
     std::ifstream infile(params_ptr->start_configuration_file);
     if (!infile) {
         throw std::runtime_error("Unable to open parameter file: " + params_ptr->start_configuration_file);
@@ -310,12 +441,94 @@ void Input_reader::assign_ids() {
         }
     }
     Kokkos::deep_copy(particles_ptr->id, particles_ptr->h_id);
-    Kokkos::fence();
 }
 
 void Input_reader::read_xyz() {
-    // if a lammps data file is available, we read atoms positions from that
-    if (doc["lammps_data_file"]) {
+    if (doc["start_configuration_file"]) {
+        // If a start configuration file is given, we read atom data from that
+        std::ifstream infile(params_ptr->start_configuration_file);
+        if (!infile.is_open()) {
+            std::cerr << "Error opening file " << params_ptr->start_configuration_file << std::endl;
+            Kokkos::abort("abort");
+        }
+
+        // Count the number of lines in the file
+        int lines = 0;
+        std::string temp_line;
+        while (std::getline(infile, temp_line)) {
+            lines++;
+        }
+
+        // Check if the number of lines is a multiple of N + 2
+        if (lines % (particles_ptr->N + 2) != 0) {
+            std::cerr << "Error: input file " << params_ptr->start_configuration_file << " contains " << lines << " lines" << std::endl;
+            std::cerr << "       the number of lines must be a multiple of N+2 = " << particles_ptr->N + 2 << std::endl;
+            Kokkos::abort("abort");
+        }
+
+        // Calculate the number of configurations in the file
+        int confs = lines / (particles_ptr->N + 2);
+        std::cout << "Number of configurations in input file: " << confs << std::endl;
+
+        // Reset the file stream to the beginning
+        infile.clear();
+        infile.seekg(0, std::ios::beg);
+
+        // Skip lines to reach the last configuration
+        int lines_to_skip = (confs - 1) * (particles_ptr->N + 2);
+        for (int i = 0; i < lines_to_skip; ++i) {
+            if (!std::getline(infile, temp_line)) {
+                std::cerr << "Error: unexpected end of file while skipping to last configuration" << std::endl;
+                Kokkos::abort("abort");
+            }
+        }
+
+        // Read the number of atoms from the first line of the last configuration
+        if (!std::getline(infile, temp_line)) {
+            std::cerr << "Error: unexpected end of file while reading number of atoms" << std::endl;
+            Kokkos::abort("abort");
+        }
+        int num_atoms_in_file = std::stoi(temp_line);
+        if (num_atoms_in_file != particles_ptr->N) {
+            std::cerr << "Error: number of atoms in file (" << num_atoms_in_file << ") does not match expected N (" << particles_ptr->N << ")" << std::endl;
+            Kokkos::abort("abort");
+        }
+
+        // Read the comment line (we can skip or store it if needed)
+        if (!std::getline(infile, temp_line)) {
+            std::cerr << "Error: unexpected end of file while reading comment line" << std::endl;
+            Kokkos::abort("abort");
+        }
+        // Optionally, store or skip the comment line
+        std::string comment_line = temp_line;
+
+        std::cout << "Reading last configuration from input file " << params_ptr->start_configuration_file << std::endl;
+
+        // Read the atom data
+        particles_ptr->label_xyz.clear(); // Ensure label_xyz is empty before filling
+        for (int i = 0; i < particles_ptr->N; ++i) {
+            if (!std::getline(infile, temp_line)) {
+                std::cerr << "Error: unexpected end of file while reading atom data" << std::endl;
+                Kokkos::abort("abort");
+            }
+            std::istringstream iss(temp_line);
+            std::string id;
+            double x_val, y_val, z_val;
+            if (!(iss >> id >> x_val >> y_val >> z_val)) {
+                std::cerr << "Error parsing atom data on line " << i + 1 << std::endl;
+                Kokkos::abort("Error parsing xyz file");
+            }
+            particles_ptr->label_xyz.push_back(id);
+            particles_ptr->h_x(i, 0) = x_val;
+            particles_ptr->h_x(i, 1) = y_val;
+            particles_ptr->h_x(i, 2) = z_val;
+        }
+
+        infile.close();
+        Kokkos::deep_copy(particles_ptr->x, particles_ptr->h_x);
+
+    } else if (doc["lammps_data_file"]) {
+        // otherwise we try to get an input structure from a lammps data file
         std::ifstream infile(doc["lammps_data_file"].as<std::string>());
         if (!infile.is_open()) {
             std::cerr << "Error opening LAMMPS data file: " << doc["lammps_data_file"].as<std::string>() << std::endl;
@@ -336,6 +549,10 @@ void Input_reader::read_xyz() {
             Kokkos::abort("abort");
         }
 
+        // clear labels
+        particles_ptr->label_xyz.clear();
+        particles_ptr->label_xyz.resize(particles_ptr->N);
+
         // Skip one line after section title
         std::getline(infile, line);
 
@@ -355,106 +572,32 @@ void Input_reader::read_xyz() {
             particles_ptr->h_x(id, 0) = x;
             particles_ptr->h_x(id, 1) = y;
             particles_ptr->h_x(id, 2) = z;
+            
+            // set label
+            particles_ptr->label_xyz[id] = particles_ptr->h_atom_type_list(type - 1).label;
         }
 
 
         infile.close();
         Kokkos::deep_copy(particles_ptr->x, particles_ptr->h_x);
         return;
+    } else {
+        Kokkos::abort("No starting configuration given!");
     }
-    // otherwise we just read it from the configuration file
-    // Open the input file using ifstream
-    std::ifstream infile(params_ptr->start_configuration_file);
-    if (!infile.is_open()) {
-        std::cerr << "Error opening file " << params_ptr->start_configuration_file << std::endl;
-        Kokkos::abort("abort");
-    }
-
-    // Count the number of lines in the file
-    int lines = 0;
-    std::string temp_line;
-    while (std::getline(infile, temp_line)) {
-        lines++;
-    }
-
-    // Check if the number of lines is a multiple of N + 2
-    if (lines % (particles_ptr->N + 2) != 0) {
-        std::cerr << "Error: input file " << params_ptr->start_configuration_file << " contains " << lines << " lines" << std::endl;
-        std::cerr << "       the number of lines must be a multiple of N+2 = " << particles_ptr->N + 2 << std::endl;
-        Kokkos::abort("abort");
-    }
-
-    // Calculate the number of configurations in the file
-    int confs = lines / (particles_ptr->N + 2);
-    std::cout << "Number of configurations in input file: " << confs << std::endl;
-
-    // Reset the file stream to the beginning
-    infile.clear();
-    infile.seekg(0, std::ios::beg);
-
-    // Skip lines to reach the last configuration
-    int lines_to_skip = (confs - 1) * (particles_ptr->N + 2);
-    for (int i = 0; i < lines_to_skip; ++i) {
-        if (!std::getline(infile, temp_line)) {
-            std::cerr << "Error: unexpected end of file while skipping to last configuration" << std::endl;
-            Kokkos::abort("abort");
-        }
-    }
-
-    // Read the number of atoms from the first line of the last configuration
-    if (!std::getline(infile, temp_line)) {
-        std::cerr << "Error: unexpected end of file while reading number of atoms" << std::endl;
-        Kokkos::abort("abort");
-    }
-    int num_atoms_in_file = std::stoi(temp_line);
-    if (num_atoms_in_file != particles_ptr->N) {
-        std::cerr << "Error: number of atoms in file (" << num_atoms_in_file << ") does not match expected N (" << particles_ptr->N << ")" << std::endl;
-        Kokkos::abort("abort");
-    }
-
-    // Read the comment line (we can skip or store it if needed)
-    if (!std::getline(infile, temp_line)) {
-        std::cerr << "Error: unexpected end of file while reading comment line" << std::endl;
-        Kokkos::abort("abort");
-    }
-    // Optionally, store or skip the comment line
-    std::string comment_line = temp_line;
-
-    std::cout << "Reading last configuration from input file " << params_ptr->start_configuration_file << std::endl;
-
-    // Read the atom data
-    particles_ptr->label_xyz.clear(); // Ensure label_xyz is empty before filling
-    for (int i = 0; i < particles_ptr->N; ++i) {
-        if (!std::getline(infile, temp_line)) {
-            std::cerr << "Error: unexpected end of file while reading atom data" << std::endl;
-            Kokkos::abort("abort");
-        }
-        std::istringstream iss(temp_line);
-        std::string id;
-        double x_val, y_val, z_val;
-        if (!(iss >> id >> x_val >> y_val >> z_val)) {
-            std::cerr << "Error parsing atom data on line " << i + 1 << std::endl;
-            Kokkos::abort("Error parsing xyz file");
-        }
-        particles_ptr->label_xyz.push_back(id);
-        particles_ptr->h_x(i, 0) = x_val;
-        particles_ptr->h_x(i, 1) = y_val;
-        particles_ptr->h_x(i, 2) = z_val;
-    }
-
-    infile.close();
-    Kokkos::deep_copy(particles_ptr->x, particles_ptr->h_x);
 }
 
 void Input_reader::populate_calc_list(YAML::Node& doc) {
-    if (doc["LJ"]) {
-        std::string algorithm = check_and_assign_value<std::string>(doc["LJ"], "algorithm");
+    YAML::Node hamiltonian = doc["Hamiltonian"];
+    particles_ptr->cutoff = 0.0;
+    particles_ptr->cutoff_squared = 0.0;
+    if (hamiltonian["LJ"]) {
+        std::string algorithm = check_and_assign_value<std::string>(hamiltonian["LJ"], "algorithm");
         if (algorithm.compare("cutoff") == 0) {
             particles_ptr->algorithm = "cutoff";
             std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>(doc);
-            particles_ptr->cutoff = check_and_assign_value<double>(doc["LJ"], "cutoff");
+            particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["LJ"], "cutoff");
             particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
-            calc_manager_ptr->addCalc(ljCalc);
+            target_calc_manager_ptr->addCalc(ljCalc);
         }
         else if (algorithm.compare("verlet_list") == 0) {
             particles_ptr->algorithm = "verlet_list";
@@ -464,21 +607,24 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
             } else {
                 ljCalc = std::make_shared<LJ_verlet>(doc);
             }
-            particles_ptr->cutoff = check_and_assign_value<double>(doc["LJ"], "cutoff");
+            particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["LJ"], "cutoff");
             particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
-            calc_manager_ptr->addCalc(ljCalc);
+            target_calc_manager_ptr->addCalc(ljCalc);
             UseNeighborList = true;
         }
     }
 
-    if (doc["opls"]) {
+    if (hamiltonian["opls"]) {
         auto bonds_ptr = std::make_shared<Bonds>();
         particles_ptr->bonds_ptr = bonds_ptr;
-        std::string lammps_data_file = check_and_assign_value<std::string>(doc, "lammps_data_file");
+        std::string lammps_data_file;
+        if (doc["lammps_data_file"]) {
+            lammps_data_file = check_and_assign_value<std::string>(doc, "lammps_data_file");
+        } else {lammps_data_file = "data.lmp";}
         read_lammps(bonds_ptr, lammps_data_file);
-        if(!doc["LJ"])
+        if(!hamiltonian["LJ"])
             Kokkos::abort("ERROR: Cannot use OPLS without defining a Lennard-Jones potential!");
-        calc_manager_ptr->addCalc(bonds_ptr);
+        target_calc_manager_ptr->addCalc(bonds_ptr);
         if (doc["integrator"]["constrained_bonds"]) {
             std::string constrained_bonds = check_and_assign_value<std::string>(doc["integrator"], "constrained_bonds");
             std::vector<int> constrained_bond_indices;
@@ -504,29 +650,190 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         }
     }
 
-    if (doc["coulomb"]) {
-        std::string algorithm = check_and_assign_value<std::string>(doc["coulomb"], "algorithm");
+    if (hamiltonian["coulomb"]) {
+        std::string algorithm = check_and_assign_value<std::string>(hamiltonian["coulomb"], "algorithm");
         if (algorithm.compare("ewald") == 0) {
-            auto coulomb_ptr = std::make_shared<Coulomb_ewald>(doc,*params_ptr);
-            calc_manager_ptr->addCalc(coulomb_ptr);
+            auto coulomb_ptr = std::make_shared<Coulomb_ewald>(hamiltonian,*params_ptr);
+            target_calc_manager_ptr->addCalc(coulomb_ptr);
             UseNeighborList = true;
         }
         else if (algorithm.compare("direct") == 0) {
             auto coulomb_ptr = std::make_shared<Coulomb_direct>();
-            calc_manager_ptr->addCalc(coulomb_ptr);
-            coulomb_ptr->r_c = check_and_assign_value<double>(doc["coulomb"], "cutoff");
+            target_calc_manager_ptr->addCalc(coulomb_ptr);
+            coulomb_ptr->r_c = check_and_assign_value<double>(hamiltonian["coulomb"], "cutoff");
             coulomb_ptr->r_c2 = coulomb_ptr->r_c*coulomb_ptr->r_c;
             UseNeighborList = true;
         }
-        particles_ptr->cutoff = check_and_assign_value<double>(doc["coulomb"], "cutoff");
+        else if (algorithm.compare("pppm") == 0) {
+            auto coulomb_ptr = std::make_shared<Coulomb_pppm>(hamiltonian,*params_ptr);
+            target_calc_manager_ptr->addCalc(coulomb_ptr);
+            UseNeighborList = true;
+        }
+        particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["coulomb"], "cutoff");
         particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
+    }
+
+    if (hamiltonian["MLIAP"]) {
+#ifdef CHEMHMC_HAS_MLIAP
+        std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(hamiltonian["MLIAP"]);
+        target_calc_manager_ptr->addCalc(mliapCalc);
+        UseNeighborList = true;
+#else
+        throw std::runtime_error("This build lacks MLIAP support. Reconfigure with -DCHEMHMC_ENABLE_MLIAP=ON.");
+#endif
+    }
+
+    if (hamiltonian["MBX"]) {
+#ifdef CHEMHMC_HAS_MBX
+        std::shared_ptr<Calc> mbxCalc = std::make_shared<MBX>(hamiltonian["MBX"]);
+        target_calc_manager_ptr->addCalc(mbxCalc);
+#else
+        throw std::runtime_error("This build lacks MBX support. Reconfigure with -DCHEMHMC_ENABLE_MBX=ON.");
+#endif
+    }
+
+    if (hamiltonian["DeePMD"]) {
+#ifdef CHEMHMC_HAS_DEEPMD
+        std::shared_ptr<Calc> deepmdCalc = std::make_shared<DeePMD>(hamiltonian["DeePMD"]);
+        target_calc_manager_ptr->addCalc(deepmdCalc);
+#else
+        throw std::runtime_error("This build lacks DeePMD support. Reconfigure with -DCHEMHMC_ENABLE_DEEPMD=ON.");
+#endif
+    }
+
+    double target_cutoff = particles_ptr->cutoff;
+    double proposal_cutoff = target_cutoff;
+    if (!doc["Proposal_Hamiltonian"]) {
+        // if no proposal hamiltonian is requested it is set to the target hamiltonian
+        delete proposal_calc_manager_ptr;
+        proposal_calc_manager_ptr = target_calc_manager_ptr;
+    } else {
+        YAML::Node proposal_hamiltonian = doc["Proposal_Hamiltonian"];
+        particles_ptr->cutoff = 0.0;
+        particles_ptr->cutoff_squared = 0.0;
+        if (proposal_hamiltonian["LJ"]) {
+            std::string algorithm = check_and_assign_value<std::string>(proposal_hamiltonian["LJ"], "algorithm");
+            if (algorithm.compare("cutoff") == 0) {
+                particles_ptr->algorithm = "cutoff";
+                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>();
+                particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["LJ"], "cutoff");
+                particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
+                proposal_calc_manager_ptr->addCalc(ljCalc);
+            }
+            else if (algorithm.compare("verlet_list") == 0) {
+                particles_ptr->algorithm = "verlet_list";
+                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ_verlet>();
+                particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["LJ"], "cutoff");
+                particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
+                proposal_calc_manager_ptr->addCalc(ljCalc);
+                UseNeighborList = true;
+            }
+        }
+
+        if (proposal_hamiltonian["opls"]) {
+            auto bonds_ptr = std::make_shared<Bonds>();
+            particles_ptr->bonds_ptr = bonds_ptr;
+            std::string lammps_data_file;
+            if (doc["lammps_data_file"]) {
+                lammps_data_file = check_and_assign_value<std::string>(doc, "lammps_data_file");
+            } else {lammps_data_file = "data.lmp";}
+            read_lammps(bonds_ptr, lammps_data_file);
+            if(!proposal_hamiltonian["LJ"])
+                Kokkos::abort("ERROR: Cannot use OPLS without defining a Lennard-Jones potential!");
+            proposal_calc_manager_ptr->addCalc(bonds_ptr);
+            if (doc["integrator"]["constrained_bonds"]) {
+                std::string constrained_bonds = check_and_assign_value<std::string>(doc["integrator"], "constrained_bonds");
+                std::vector<int> constrained_bond_indices;
+
+                // Use a stringstream to parse the comma-separated values
+                std::stringstream ss(constrained_bonds);
+                std::string token;
+
+                while (std::getline(ss, token, ',')) {
+                    try {
+                        int bond_index = std::stoi(token);  // Convert to integer
+                        constrained_bond_indices.push_back(bond_index);
+                    } catch (const std::invalid_argument& e) {
+                        std::cerr << "Invalid number in constrained_bonds: " << token << std::endl;
+                    } catch (const std::out_of_range& e) {
+                        std::cerr << "Number out of range in constrained_bonds: " << token << std::endl;
+                    }
+                }
+
+                bonds_ptr->build_constrained_bond_list(constrained_bond_indices);
+            } else {
+                bonds_ptr->unconstrained_bonds = bonds_ptr->bonds;
+            }
+        }
+
+        if (proposal_hamiltonian["coulomb"]) {
+            std::string algorithm = check_and_assign_value<std::string>(proposal_hamiltonian["coulomb"], "algorithm");
+            if (algorithm.compare("ewald") == 0) {
+                auto coulomb_ptr = std::make_shared<Coulomb_ewald>(proposal_hamiltonian,*params_ptr);
+                proposal_calc_manager_ptr->addCalc(coulomb_ptr);
+                UseNeighborList = true;
+            }
+            else if (algorithm.compare("direct") == 0) {
+                auto coulomb_ptr = std::make_shared<Coulomb_direct>();
+                proposal_calc_manager_ptr->addCalc(coulomb_ptr);
+                coulomb_ptr->r_c = check_and_assign_value<double>(proposal_hamiltonian["coulomb"], "cutoff");
+                coulomb_ptr->r_c2 = coulomb_ptr->r_c*coulomb_ptr->r_c;
+                UseNeighborList = true;
+            }
+            else if (algorithm.compare("pppm") == 0) {
+                auto coulomb_ptr = std::make_shared<Coulomb_pppm>(proposal_hamiltonian,*params_ptr);
+                proposal_calc_manager_ptr->addCalc(coulomb_ptr);
+                UseNeighborList = true;
+            }
+            particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["coulomb"], "cutoff");
+            particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
+        }
+
+        if (proposal_hamiltonian["MLIAP"]) {
+#ifdef CHEMHMC_HAS_MLIAP
+            std::shared_ptr<Calc> mliapCalc = std::make_shared<MLIAP>(proposal_hamiltonian["MLIAP"]);
+            proposal_calc_manager_ptr->addCalc(mliapCalc);
+            UseNeighborList = true;
+#else
+            throw std::runtime_error("This build lacks MLIAP support. Reconfigure with -DCHEMHMC_ENABLE_MLIAP=ON.");
+#endif
+        }
+
+        if (proposal_hamiltonian["MBX"]) {
+#ifdef CHEMHMC_HAS_MBX
+            std::shared_ptr<Calc> mbxCalc = std::make_shared<MBX>(proposal_hamiltonian["MBX"]);
+            proposal_calc_manager_ptr->addCalc(mbxCalc);
+#else
+            throw std::runtime_error("This build lacks MBX support. Reconfigure with -DCHEMHMC_ENABLE_MBX=ON.");
+#endif
+        }
+
+        if (proposal_hamiltonian["DeePMD"]) {
+#ifdef CHEMHMC_HAS_DEEPMD
+            std::shared_ptr<Calc> deepmdCalc = std::make_shared<DeePMD>(proposal_hamiltonian["DeePMD"]);
+            proposal_calc_manager_ptr->addCalc(deepmdCalc);
+#else
+            throw std::runtime_error("This build lacks DeePMD support. Reconfigure with -DCHEMHMC_ENABLE_DEEPMD=ON.");
+#endif
+        }
+        proposal_cutoff = particles_ptr->cutoff;
     }
 
     if (UseNeighborList) {
         // If we have any pair potentials utilizing a neighbor list we initialize it here
         // and do a first build
         particles_ptr->neighbor_list_used = true;
-        if (doc["opls"]) {
+        std::string backend = "verlet_list";
+        if (doc["particles"]["neighbor_list"]) {
+            backend = check_and_assign_value<std::string>(doc["particles"], "neighbor_list");
+        }
+        if (backend == "cell_list") {
+            particles_ptr->neighbor_list = new Neighbor_list_cell();
+        }
+        else if (backend != "verlet_list") {
+            throw std::runtime_error("particles.neighbor_list must be verlet_list or cell_list");
+        }
+        else if (particles_ptr->bonds_ptr) {
             particles_ptr->neighbor_list = new Neighbor_list_bonds();
         }
         else {
@@ -541,6 +848,16 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         // set moves_since_last_update so that the build actually gets triggered
         particles_ptr->neighbor_list->moves_since_last_update = particles_ptr->neighbor_list->update_every - 1;
         particles_ptr->neighbor_list->build_verlet_list(*particles_ptr);
+    }
+
+    // Initialize all Calc objects after calculator and neighbor-list setup.
+    particles_ptr->cutoff = target_cutoff;
+    particles_ptr->cutoff_squared = target_cutoff * target_cutoff;
+    target_calc_manager_ptr->initialize();
+    if (proposal_calc_manager_ptr != target_calc_manager_ptr) {
+        particles_ptr->cutoff = proposal_cutoff;
+        particles_ptr->cutoff_squared = proposal_cutoff * proposal_cutoff;
+        proposal_calc_manager_ptr->initialize();
     }
 }
 

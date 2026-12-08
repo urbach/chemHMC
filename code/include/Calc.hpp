@@ -14,8 +14,10 @@ public:
     virtual double potential(const particles_instance& particles) = 0;
     virtual void force(const particles_instance& particles, type_f& f) = 0;
     void print_timings() {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     printf("time for %s potential: %.6g  s\n", name.c_str(), time_potential);
     printf("time for %s force: %.6g  s\n", name.c_str(), time_force);
+#endif
     }
     virtual ~Calc() = default;
 };

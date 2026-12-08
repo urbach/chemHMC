@@ -76,7 +76,9 @@ void Coulomb_ewald::init(const particles_instance& particles) {
 }
 
 double Coulomb_ewald::potential(const particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer coulomb_time;
+#endif
     
     // Compute k-space part of ewald sum
     double V_reciprocal = compute_ewald_reciprocal(particles);    
@@ -89,15 +91,21 @@ double Coulomb_ewald::potential(const particles_instance& particles) {
     // Convert to internal units
     double V_total = ((V_reciprocal+V_real)-V_self) * coulombtointernal;
 
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += coulomb_time.seconds();
+#endif
     return V_total;
 }
 
 void Coulomb_ewald::force(const particles_instance& particles,type_f& f) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer coulomb_time;
+#endif
     compute_ewald_real_forces(particles,f);
     compute_ewald_reciprocal_forces(particles,f);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_force += coulomb_time.seconds();
+#endif
 }
 
 void Coulomb_ewald::compute_structure_factors(const particles_instance& particles) {

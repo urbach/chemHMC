@@ -5,10 +5,14 @@
 #include "global.hpp"
 
 void Neighbor_list_bonds::build_verlet_list(particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer Neighbor_timer;
+#endif
     build_initial_verlet_list(particles);
     remove_bonds(particles);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_list_build += Neighbor_timer.seconds();
+#endif
 }
 
 void Neighbor_list_bonds::build_initial_verlet_list(particles_instance& particles) {
@@ -64,6 +68,7 @@ void Neighbor_list_bonds::build_initial_verlet_list(particles_instance& particle
 
     Kokkos::deep_copy(h_neighbour_count,neighbour_count);
     Kokkos::deep_copy(h_verlet_list,verlet_list);
+    record_build(particles);
 }
 
 void Neighbor_list_bonds::remove_bonds(particles_instance& particles) {
@@ -159,17 +164,9 @@ void Neighbor_list_bonds::remove_bonds(particles_instance& particles) {
         });
         });
 
-    Kokkos::fence();
-
     // Synchronize updated Verlet lists and neighbor counts back to the host
     Kokkos::deep_copy(h_verlet_list, verlet_list);
     Kokkos::deep_copy(h_neighbour_count, neighbour_count);
-
-    /*for (int i = 0; i < h_verlet_list.extent(0);i++) {
-        printf("%d : ",i);
-        for (int j = 0; j < h_neighbour_count(i); j++) {
-            printf("%d ", h_verlet_list(i,j));  
-        }
-        printf("\n");
-    }*/
+    ++generation;
+    list_used = false;
 }

@@ -42,6 +42,28 @@ git submodule update --init --recursive
 
 Kokkos can be built for different devices
 
+Detailed potential, force and neighbor-list timings are enabled by default.
+Configure with `-DCHEMHMC_ENABLE_DETAILED_TIMING=OFF` to remove these timers and
+the LJ neighbor-list force fence used for timing. Total run timing remains enabled.
+
+# Optional potential backends
+
+MLIAP, MBX, and DeePMD are disabled by default. You can build the core from `code/`
+with the default options.
+
+```bash
+cmake -S . -B builds/core
+cmake --build builds/core
+```
+
+To enable a backend, pass the corresponding option when you configure the build.
+
+- `-DCHEMHMC_ENABLE_MLIAP=ON` requires LibTorch (`Torch_DIR`).
+- `-DCHEMHMC_ENABLE_MBX=ON` requires MBX and FFTW (`MBX_HOME` and `FFTW_HOME` can point to their installation prefixes).
+- `-DCHEMHMC_ENABLE_DEEPMD=ON` requires DeePMD-kit (`DeePMD_DIR`).
+
+YAML input that requests a disabled backend reports the option to enable it.
+
 ## openMP build
 
 you can use the script `do_cmake_openMP.sh`

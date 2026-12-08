@@ -96,17 +96,25 @@ void Coulomb_pppm::init(const particles_instance& particles) {
 }
 
 double Coulomb_pppm::potential(const particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer coulomb_time;
+#endif
 
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += coulomb_time.seconds();
+#endif
     double V_total = 0.0;
     return V_total;
 }
 
 void Coulomb_pppm::force(const particles_instance& particles,type_f& f) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer coulomb_time;
+#endif
     
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_force += coulomb_time.seconds();
+#endif
 }
 
 void Coulomb_pppm::estimate_alpha(int N, double V) {

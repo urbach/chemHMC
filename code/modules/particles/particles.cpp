@@ -24,9 +24,12 @@ void particles_instance::InitX() {
     h_f = Kokkos::create_mirror(f);
     id = type_id("id", N); // particle type id
     h_id = Kokkos::create_mirror(id);
+    mol_id = type_id("mol_id", N); // particle type id
+    h_mol_id = Kokkos::create_mirror(id);
     // set to a specific number so failure of initialization
     // can be spotted more easily
     Kokkos::deep_copy(h_id, 1337);
+    Kokkos::deep_copy(h_mol_id, 1337);
     Kokkos::deep_copy(h_x, 1337);
     Kokkos::deep_copy(h_p, 1337);
     Kokkos::deep_copy(h_f, 1337);
@@ -130,6 +133,16 @@ void particles_instance::print_xyz(params_class params, int traj, double K, doub
     fprintf(params.fileout, "trajectory = %d  kinetic_energy= %.12g  potential= %.12g\n", traj, K/kcaltointernal, V/kcaltointernal);
     for (int i = 0; i < N; i++)
         fprintf(params.fileout, "%s  %-20.12g %-20.12g %-20.12g\n", label_xyz[i].c_str(), h_x(i, 0), h_x(i, 1), h_x(i, 2));
+}
+
+void particles_instance::print_xyz_and_momenta(params_class params, int traj, double K, double V) {
+    fprintf(params.fileout, "     %d\n", N);
+    fprintf(params.fileout, "trajectory= %d  kinetic_energy= %.12g  potential= %.12g. label x y z px py pz\n", 
+            traj, K/kcaltointernal, V/kcaltointernal);
+    for (int i = 0; i < N; i++)
+        fprintf(params.fileout, "%s  %-20.12g %-20.12g %-20.12g \t %-20.12g %-20.12g %-20.12g\n", 
+                label_xyz[i].c_str(), h_x(i, 0), h_x(i, 1), h_x(i, 2), 
+                h_p(i, 0), h_p(i, 1), h_p(i, 2));
 }
 
 void particles_instance::print_deltaE(params_class params, int traj, double deltaE) {

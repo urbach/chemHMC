@@ -10,7 +10,6 @@ void OMF2::integrate() {
 
     // initial half-step for the  momenta
     calc_manager->compute_force();
-    Kokkos::fence();
     particles->update_momenta(lambda * dt);
 
     // nsteps-1 full steps
@@ -18,23 +17,19 @@ void OMF2::integrate() {
         particles->update_positions(dt / 2.);
         update_neighbor_list();
         calc_manager->compute_force();
-        Kokkos::fence();
         particles->update_momenta(oneminus2lambda * dt);
         particles->update_positions(dt / 2.);
         update_neighbor_list();
         calc_manager->compute_force();
-        Kokkos::fence();
         particles->update_momenta(2. * lambda * dt);
     }
     // final step
     particles->update_positions(dt / 2.);
     update_neighbor_list();
     calc_manager->compute_force();
-    Kokkos::fence();
     particles->update_momenta(oneminus2lambda * dt);
     particles->update_positions(dt / 2.);
     update_neighbor_list();
     calc_manager->compute_force();
-    Kokkos::fence();
     particles->update_momenta(lambda * dt);
 }

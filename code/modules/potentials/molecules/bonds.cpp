@@ -45,20 +45,28 @@ void Bonds::build_constrained_bond_list(std::vector<int> constrained_bond_type_i
 }
 
 double Bonds::potential(const particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer bonds_timer;
+#endif
     double bond_potential = potential_bonds(particles);
     double angle_potential = potential_angles(particles);
     double dihedral_potential = potential_dihedrals(particles);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += bonds_timer.seconds();
+#endif
     return bond_potential + angle_potential + dihedral_potential;
 }
 
 void Bonds::force(const particles_instance& particles, type_f& f) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer bonds_timer;
+#endif
     force_bonds(particles,f);
     force_angles(particles,f);
     force_dihedrals(particles,f);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_force += bonds_timer.seconds();
+#endif
 }
 
 double Bonds::potential_bonds(const particles_instance& particles) {
