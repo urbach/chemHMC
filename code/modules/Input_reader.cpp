@@ -140,9 +140,6 @@ void Input_reader::parse_simulation_parameters(YAML::Node& doc) {
     {   // positions may also be read from lammps datafile
         params_ptr->start_configuration_file = check_and_assign_value<std::string>(doc, "start_configuration_file");
     }
-    std::string simulation_type = check_and_assign_value<std::string>(doc, "simulation_type");
-    if (simulation_type == "MD") MD = true;
-
     // Read number of particles from the starting configuration
     std::ifstream xyz_file(params_ptr->nameout);
     std::string line;
@@ -587,14 +584,14 @@ void Input_reader::read_xyz() {
 }
 
 void Input_reader::populate_calc_list(YAML::Node& doc) {
-    YAML::Node hamiltonian = doc["Hamiltonian"];
+    YAML::Node hamiltonian = doc["Hamiltonian"] ? doc["Hamiltonian"] : doc;
     particles_ptr->cutoff = 0.0;
     particles_ptr->cutoff_squared = 0.0;
     if (hamiltonian["LJ"]) {
         std::string algorithm = check_and_assign_value<std::string>(hamiltonian["LJ"], "algorithm");
         if (algorithm.compare("cutoff") == 0) {
             particles_ptr->algorithm = "cutoff";
-            std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>(doc);
+            std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>(hamiltonian);
             particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["LJ"], "cutoff");
             particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
             target_calc_manager_ptr->addCalc(ljCalc);
@@ -602,10 +599,10 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
         else if (algorithm.compare("verlet_list") == 0) {
             particles_ptr->algorithm = "verlet_list";
             std::shared_ptr<Calc> ljCalc;
-            if (doc["LJ"]["smoothed"]) {
-                ljCalc = std::make_shared<LJ_smoothed>(doc);
+            if (hamiltonian["LJ"]["smoothed"]) {
+                ljCalc = std::make_shared<LJ_smoothed>(hamiltonian);
             } else {
-                ljCalc = std::make_shared<LJ_verlet>(doc);
+                ljCalc = std::make_shared<LJ_verlet>(hamiltonian);
             }
             particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["LJ"], "cutoff");
             particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
@@ -665,9 +662,7 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
             UseNeighborList = true;
         }
         else if (algorithm.compare("pppm") == 0) {
-            auto coulomb_ptr = std::make_shared<Coulomb_pppm>(hamiltonian,*params_ptr);
-            target_calc_manager_ptr->addCalc(coulomb_ptr);
-            UseNeighborList = true;
+            throw std::runtime_error("The Coulomb PPPM backend is not implemented.");
         }
         particles_ptr->cutoff = check_and_assign_value<double>(hamiltonian["coulomb"], "cutoff");
         particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
@@ -715,14 +710,14 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
             std::string algorithm = check_and_assign_value<std::string>(proposal_hamiltonian["LJ"], "algorithm");
             if (algorithm.compare("cutoff") == 0) {
                 particles_ptr->algorithm = "cutoff";
-                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>();
+                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ>(proposal_hamiltonian);
                 particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["LJ"], "cutoff");
                 particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
                 proposal_calc_manager_ptr->addCalc(ljCalc);
             }
             else if (algorithm.compare("verlet_list") == 0) {
                 particles_ptr->algorithm = "verlet_list";
-                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ_verlet>();
+                std::shared_ptr<Calc> ljCalc = std::make_shared<LJ_verlet>(proposal_hamiltonian);
                 particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["LJ"], "cutoff");
                 particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
                 proposal_calc_manager_ptr->addCalc(ljCalc);
@@ -781,9 +776,7 @@ void Input_reader::populate_calc_list(YAML::Node& doc) {
                 UseNeighborList = true;
             }
             else if (algorithm.compare("pppm") == 0) {
-                auto coulomb_ptr = std::make_shared<Coulomb_pppm>(proposal_hamiltonian,*params_ptr);
-                proposal_calc_manager_ptr->addCalc(coulomb_ptr);
-                UseNeighborList = true;
+                throw std::runtime_error("The Coulomb PPPM backend is not implemented.");
             }
             particles_ptr->cutoff = check_and_assign_value<double>(proposal_hamiltonian["coulomb"], "cutoff");
             particles_ptr->cutoff_squared = particles_ptr->cutoff * particles_ptr->cutoff;
@@ -1102,44 +1095,4 @@ void Input_reader::read_lammps(std::shared_ptr<Bonds> bonds_ptr, const std::stri
     Kokkos::deep_copy(bonds_ptr->angleTypes, bonds_ptr->h_angleTypes);
     Kokkos::deep_copy(bonds_ptr->dihedralTypes, bonds_ptr->h_dihedralTypes);
     Kokkos::deep_copy(particles_ptr->p, particles_ptr->h_p);
-
-    /*std::cout << "Number of Bonds: " << numBonds << std::endl;
-    std::cout << "Number of Angles: " << numAngles << std::endl;
-    std::cout << "Number of Dihedrals: " << numDihedrals << std::endl;
-    std::cout << "Actual Bonds Read: " << bondIndex << std::endl;
-    std::cout << "Actual Angles Read: " << angleIndex << std::endl;
-    std::cout << "Actual Dihedrals Read: " << dihedralIndex << std::endl;
-    std::cout << "Number of Bond Types: " << numBondTypes << std::endl;
-    std::cout << "Number of Angle Types: " << numAngleTypes << std::endl;
-    std::cout << "Number of Dihedral Types: " << numDihedralTypes << std::endl;*/
-
-    /*for (int i = 0; i < particles_ptr->h_x.extent(0); i++) {
-        printf("atom %d: %f %f %f \n", i, particles_ptr->h_x(i,0),particles_ptr->h_x(i,1),particles_ptr->h_x(i,2));
-    }*/
-
-    /*for (int i = 0; i < bonds_ptr->bonds.extent(0); i++) {
-        printf("bond number: %d \n", i);
-        printf("bond type: %d \n", bonds_ptr->h_bonds(i).type+1);
-        printf("atom1: %d atom2: %d k: %f r0: %f\n", bonds_ptr->h_bonds(i).atom1+1, bonds_ptr->h_bonds(i).atom2+1, bonds_ptr->h_bondTypes(bonds_ptr->h_bonds(i).type).k, bonds_ptr->h_bondTypes(bonds_ptr->h_bonds(i).type).r0);
-    }*/
-    
-    /*for (int i = 0; i < bonds_ptr->bondTypes.extent(0); i++) {
-        printf("bond type number: %d \n", i);
-        printf("type: %d k: %f r0: %f\n", bonds_ptr->h_bondTypes(i).type, bonds_ptr->h_bondTypes(i).k, bonds_ptr->h_bondTypes(i).r0);
-    }*/
-    
-    /*for (int i = 0; i < bonds_ptr->angles.extent(0); i++) {
-        printf("angle number: %d \n", i);
-        printf("atom1: %d atom2: %d atom3: %d k: %f theta0: %f\n", bonds_ptr->h_angles(i).atom1, bonds_ptr->h_angles(i).atom2, bonds_ptr->h_angles(i).atom3, bonds_ptr->h_angleTypes(bonds_ptr->h_angles(i).type-1).k, bonds_ptr->h_angleTypes(bonds_ptr->h_angles(i).type-1).theta0);
-    }*/
-    /*printf("EXTENT: %d", bonds_ptr->dihedrals.extent(0));
-    for (int i = 0; i < bonds_ptr->dihedrals.extent(0); i++) {
-        printf("dihedral number: %d \n", i);
-        printf("atom1: %d atom2: %d atom3: %d atom4: %d\n", bonds_ptr->h_dihedrals(i).atom1, bonds_ptr->h_dihedrals(i).atom2, bonds_ptr->h_dihedrals(i).atom3, bonds_ptr->h_dihedrals(i).atom4);
-    }*/
-
-    /*for (int i = 0; i < bonds_ptr->dihedralTypes.extent(0); i++) {
-        printf("dihedral number: %d \n", i);
-        printf("atom1: %f atom2: %f atom3: %f atom4: %f\n", bonds_ptr->h_dihedralTypes(i).k1, bonds_ptr->h_dihedralTypes(i).k2, bonds_ptr->h_dihedralTypes(i).k3, bonds_ptr->h_dihedralTypes(i).k4);
-    }*/
 }

@@ -115,8 +115,6 @@ public:
 
 private:
     typedef Kokkos::TeamPolicy<>::member_type  member_type;
-    Kokkos::View<double**> potential_coeff12, potential_coeff6;
-    Kokkos::View<double**> force_coeff12, force_coeff6;
 
     LJ_cutoff cutoff; ///< treatment of the interaction at the cutoff
 
@@ -140,13 +138,6 @@ public:
 
 private:
     typedef Kokkos::TeamPolicy<>::member_type  member_type;
-    Kokkos::View<double**> potential_coeff12, potential_coeff6;
-    Kokkos::View<double**> force_coeff12, force_coeff6;
-
-    Kokkos::View<double**> epsilon_mat; ///< matrix containing the LJ_epsilon parameters
-    Kokkos::View<double**> sigma_mat; ///< matrix containing the LJ_sigma parameters
-    Kokkos::View<double**>::HostMirror h_epsilon_mat; ///< host mirror of epsilon_mat
-    Kokkos::View<double**>::HostMirror h_sigma_mat; ///< host mirror of sigma_mat
 
     LJ_cutoff cutoff; ///< treatment of the interaction at the cutoff
 

@@ -590,8 +590,8 @@ void HMC_class::run_MD() {
     Kokkos::Timer timer;
     double tokcal = 1.0/kcaltointernal;
 
-    double Vi = target_calc_manager->compute_potential();
-    printf("INITIAL V: %f \n", Vi*tokcal);
+    double V_initial = target_calc_manager->compute_potential();
+    printf("INITIAL V: %f \n", V_initial*tokcal);
 
     double beta = integrator->particles->get_beta();
     target_calc_manager->compute_force();
@@ -603,7 +603,6 @@ void HMC_class::run_MD() {
     }
     double K_initial = integrator->particles->compute_kinetic_E();
     printf("K_initial: %f\n",K_initial*tokcal);
-    double Ki = K_initial;
     for (int i = 1; i <= params->Ntrajectories; i++) {
         // molecular dynamics
         integrator->integrate();
@@ -620,8 +619,6 @@ void HMC_class::run_MD() {
             integrator->particles->print_deltaE(*params, i, (Kf + Vf) - (K_initial + V_initial));
         }
     }
-    double K_last = integrator->particles->compute_kinetic_E();
-    double V_last = calc_manager->compute_potential();
     printf("time for MD: %g  s\n", timer.seconds());
     target_calc_manager->print_timings();
 }

@@ -82,32 +82,8 @@ LJ::LJ(YAML::Node doc) {
 
 void LJ::init(const particles_instance& particles) {
     std::cout << particles.N << std::endl;
-    const int ntypes = particles.h_epsilon_mat.extent(0);
-    potential_coeff12 = Kokkos::View<double**>("LJ_potential_coeff12", ntypes, ntypes);
-    potential_coeff6 = Kokkos::View<double**>("LJ_potential_coeff6", ntypes, ntypes);
-    force_coeff12 = Kokkos::View<double**>("LJ_force_coeff12", ntypes, ntypes);
-    force_coeff6 = Kokkos::View<double**>("LJ_force_coeff6", ntypes, ntypes);
-    auto h_potential_coeff12 = Kokkos::create_mirror_view(potential_coeff12);
-    auto h_potential_coeff6 = Kokkos::create_mirror_view(potential_coeff6);
-    auto h_force_coeff12 = Kokkos::create_mirror_view(force_coeff12);
-    auto h_force_coeff6 = Kokkos::create_mirror_view(force_coeff6);
-    for (int i = 0; i < ntypes; ++i) {
-        for (int j = 0; j < ntypes; ++j) {
-            double sigma = particles.h_sigma_mat(i, j);
-            double sigma2 = sigma * sigma;
-            double sigma6 = sigma2 * sigma2 * sigma2;
-            h_potential_coeff6(i, j) = 4.0 * particles.h_epsilon_mat(i, j) * sigma6;
-            h_potential_coeff12(i, j) = h_potential_coeff6(i, j) * sigma6;
-            h_force_coeff6(i, j) = 6.0 * h_potential_coeff6(i, j);
-            h_force_coeff12(i, j) = 12.0 * h_potential_coeff12(i, j);
-        }
-    }
-    Kokkos::deep_copy(potential_coeff12, h_potential_coeff12);
-    Kokkos::deep_copy(potential_coeff6, h_potential_coeff6);
-    Kokkos::deep_copy(force_coeff12, h_force_coeff12);
-    Kokkos::deep_copy(force_coeff6, h_force_coeff6);
     cutoff_squared = particles.cutoff_squared;
-    cutoff.init(h_epsilon_mat, h_sigma_mat, cutoff_squared);
+    cutoff.init(particles.h_epsilon_mat, particles.h_sigma_mat, cutoff_squared);
 }
 
 double LJ::potential(const particles_instance& particles) {
@@ -120,10 +96,8 @@ double LJ::potential(const particles_instance& particles) {
     auto& L = particles.L;
     auto& inverse_halved_L = particles.inverse_halved_L;
     auto& cutoff_squared = this->cutoff_squared;
-    auto& potential_coeff12 = this->potential_coeff12;
-    auto& potential_coeff6 = this->potential_coeff6;
-    auto& sigma_mat = this->sigma_mat;
-    auto& epsilon_mat = this->epsilon_mat;
+    auto& sigma_mat = particles.sigma_mat;
+    auto& epsilon_mat = particles.epsilon_mat;
     const int scheme = cutoff.scheme;
     const double r_c = cutoff.r_c, r_on = cutoff.r_on;
     auto v_shift = cutoff.v_shift;
@@ -160,9 +134,8 @@ double LJ::potential(const particles_instance& particles) {
                         r2 += rij * rij;
 
                         if (r2 < cutoff_squared) {
-                            double r2inv = 1.0 / r2;
-                            double r6inv = r2inv * r2inv * r2inv;
-                            innerV += r6inv * (potential_coeff12(type_i, type_j) * r6inv - potential_coeff6(type_i, type_j));
+                            innerV += lj_pair_energy_quarter(scheme, epsilon_mat(type_i, type_j), sigma_mat(type_i, type_j),
+                                                             r2, r_c, r_on, v_shift(type_i, type_j), dv_shift(type_i, type_j));
                         }
                     }
                 },
@@ -175,7 +148,7 @@ double LJ::potential(const particles_instance& particles) {
         },
     result);
 
-    return result;
+    return 4.0 * result;
 }
 
 void LJ::force(const particles_instance& particles, type_f& f) {
@@ -187,10 +160,8 @@ void LJ::force(const particles_instance& particles, type_f& f) {
     auto& L = particles.L;
     auto& inverse_halved_L = particles.inverse_halved_L;
     auto& cutoff_squared = this->cutoff_squared;
-    auto& force_coeff12 = this->force_coeff12;
-    auto& force_coeff6 = this->force_coeff6;
-    auto& sigma_mat = this->sigma_mat;
-    auto& epsilon_mat = this->epsilon_mat;
+    auto& sigma_mat = particles.sigma_mat;
+    auto& epsilon_mat = particles.epsilon_mat;
     const int scheme = cutoff.scheme;
     const double r_c = cutoff.r_c, r_on = cutoff.r_on;
     auto dv_shift = cutoff.dv_shift;
@@ -250,32 +221,8 @@ LJ_verlet::LJ_verlet(YAML::Node doc) {
 
 void LJ_verlet::init(const particles_instance& particles) {
     std::cout << particles.N << std::endl;
-    const int ntypes = particles.h_epsilon_mat.extent(0);
-    potential_coeff12 = Kokkos::View<double**>("LJ_potential_coeff12", ntypes, ntypes);
-    potential_coeff6 = Kokkos::View<double**>("LJ_potential_coeff6", ntypes, ntypes);
-    force_coeff12 = Kokkos::View<double**>("LJ_force_coeff12", ntypes, ntypes);
-    force_coeff6 = Kokkos::View<double**>("LJ_force_coeff6", ntypes, ntypes);
-    auto h_potential_coeff12 = Kokkos::create_mirror_view(potential_coeff12);
-    auto h_potential_coeff6 = Kokkos::create_mirror_view(potential_coeff6);
-    auto h_force_coeff12 = Kokkos::create_mirror_view(force_coeff12);
-    auto h_force_coeff6 = Kokkos::create_mirror_view(force_coeff6);
-    for (int i = 0; i < ntypes; ++i) {
-        for (int j = 0; j < ntypes; ++j) {
-            double sigma = particles.h_sigma_mat(i, j);
-            double sigma2 = sigma * sigma;
-            double sigma6 = sigma2 * sigma2 * sigma2;
-            h_potential_coeff6(i, j) = 4.0 * particles.h_epsilon_mat(i, j) * sigma6;
-            h_potential_coeff12(i, j) = h_potential_coeff6(i, j) * sigma6;
-            h_force_coeff6(i, j) = 6.0 * h_potential_coeff6(i, j);
-            h_force_coeff12(i, j) = 12.0 * h_potential_coeff12(i, j);
-        }
-    }
-    Kokkos::deep_copy(potential_coeff12, h_potential_coeff12);
-    Kokkos::deep_copy(potential_coeff6, h_potential_coeff6);
-    Kokkos::deep_copy(force_coeff12, h_force_coeff12);
-    Kokkos::deep_copy(force_coeff6, h_force_coeff6);
     cutoff_squared = particles.cutoff_squared;
-    cutoff.init(h_epsilon_mat, h_sigma_mat, cutoff_squared);
+    cutoff.init(particles.h_epsilon_mat, particles.h_sigma_mat, cutoff_squared);
 }
 
 double LJ_verlet::potential(const particles_instance& particles) {
@@ -293,10 +240,8 @@ double LJ_verlet::potential(const particles_instance& particles) {
     auto& L = particles.L;
     auto& inverse_halved_L = particles.inverse_halved_L;
     auto& cutoff_squared = this->cutoff_squared;
-    auto& potential_coeff12 = this->potential_coeff12;
-    auto& potential_coeff6 = this->potential_coeff6;
-    auto& sigma_mat = this->sigma_mat;
-    auto& epsilon_mat = this->epsilon_mat;
+    auto& sigma_mat = particles.sigma_mat;
+    auto& epsilon_mat = particles.epsilon_mat;
     const int scheme = cutoff.scheme;
     const double r_c = cutoff.r_c, r_on = cutoff.r_on;
     auto v_shift = cutoff.v_shift;
@@ -348,7 +293,7 @@ double LJ_verlet::potential(const particles_instance& particles) {
 #ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += LJ_timer.seconds();
 #endif
-    return result;
+    return 4.0 * result;
 }
 
 void LJ_verlet::force(const particles_instance& particles, type_f& f) {
@@ -365,10 +310,8 @@ void LJ_verlet::force(const particles_instance& particles, type_f& f) {
     auto& L = particles.L;
     auto& inverse_halved_L = particles.inverse_halved_L;
     auto& cutoff_squared = this->cutoff_squared;
-    auto& force_coeff12 = this->force_coeff12;
-    auto& force_coeff6 = this->force_coeff6;
-    auto& sigma_mat = this->sigma_mat;
-    auto& epsilon_mat = this->epsilon_mat;
+    auto& sigma_mat = particles.sigma_mat;
+    auto& epsilon_mat = particles.epsilon_mat;
     const int scheme = cutoff.scheme;
     const double r_c = cutoff.r_c, r_on = cutoff.r_on;
     auto dv_shift = cutoff.dv_shift;
@@ -418,8 +361,10 @@ void LJ_verlet::force(const particles_instance& particles, type_f& f) {
                     }
                 });
         });
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::fence();
     time_force += LJ_timer.seconds();
+#endif
 }
 
 //////////////////////////////
@@ -449,7 +394,7 @@ void LJ_smoothed::compute_smoothing_constants() {
             h_C_2_mat(i,j) = -prefac/inner_cutoff*(26*(sigma_frac*sigma_frac)-7*sigma_frac);
             h_C_2_mat(j,i) = h_C_2_mat(i,j);
 
-            h_C_3_mat(i,j) = -3/(cutoff_diff*cutoff_diff)*(h_C_1_mat(i,j)+2/3*h_C_2_mat(i,j)*cutoff_diff);
+            h_C_3_mat(i,j) = -3/(cutoff_diff*cutoff_diff)*(h_C_1_mat(i,j)+(2.0/3.0)*h_C_2_mat(i,j)*cutoff_diff);
             h_C_3_mat(j,i) = h_C_3_mat(i,j);
             
             h_C_4_mat(i,j) = -1/(3*cutoff_diff*cutoff_diff)*(h_C_2_mat(i,j)+2*h_C_3_mat(i,j)*cutoff_diff);
@@ -511,7 +456,9 @@ void LJ_smoothed::init(const particles_instance& particles) {
 }
 
 double LJ_smoothed::potential(const particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer LJ_timer;
+#endif
     double result = 0.0;
 
     // Capture all needed members of particle here to avoid referencing
@@ -587,12 +534,16 @@ double LJ_smoothed::potential(const particles_instance& particles) {
             });
         },
     result);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += LJ_timer.seconds();
+#endif
     return result;
 }
 
 void LJ_smoothed::force(const particles_instance& particles, type_f& f) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer LJ_timer;
+#endif
     // Capture all needed members of "particles" here. We do not want to reference 
     // any members of "particle" directly inside of the kernel, as the class contains
     // functions that are not device safe. This would trigger a lot of compiler warnings.

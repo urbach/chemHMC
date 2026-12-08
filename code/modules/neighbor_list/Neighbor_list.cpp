@@ -15,8 +15,8 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
 
     // Set cutoff
     neighbor_cutoff = 0.0;
-    for (const char* key : {"Hamiltonian", "Proposal_Hamiltonian"}) {
-        YAML::Node hamiltonian = doc[key];
+    const YAML::Node target_hamiltonian = doc["Hamiltonian"] ? doc["Hamiltonian"] : doc;
+    for (const YAML::Node& hamiltonian : {target_hamiltonian, doc["Proposal_Hamiltonian"]}) {
         if (!hamiltonian) continue;
         for (const char* interaction : {"coulomb", "LJ", "MLIAP"}) {
             if (hamiltonian[interaction] && hamiltonian[interaction]["cutoff"]) {
@@ -85,7 +85,6 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
             dz -= int(dz * ihL2) * L2;
 
             double d2 = dx*dx + dy*dy + dz*dz; // squared displacement since the last build
-            disp(i) = d2;
             lmax = (lmax < d2) ? d2 : lmax;
         },
         Kokkos::Max<double>(max_disp2)
@@ -93,8 +92,6 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
 
     if (max_disp2 >= 0.25 * skin_distance_squared) {
         build(particles);
-        Kokkos::deep_copy(x_last, x);
-        Kokkos::deep_copy(disp2, 0.0);
     }
 
 #ifdef CHEMHMC_ENABLE_DETAILED_TIMING
