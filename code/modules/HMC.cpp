@@ -70,13 +70,11 @@ void HMC_class::run() {
     double beta = integrator->particles->get_beta();
     proposal_calc_manager->compute_force();
 
-    Kokkos::fence();
     // copy the configuration before the MD
     Kokkos::deep_copy(integrator->particles->h_x, integrator->particles->x);// h_x=x;
     for (int i = 1; i <= params->Ntrajectories; i++) {
-        Kokkos::Timer timer_traj;
         // hb momenta
-        integrator->particles->hb();
+        if (i > 1 || params->hb_momenta) integrator->particles->hb();
         double Ki = integrator->particles->compute_kinetic_E();
         // molecular dynamics
         integrator->integrate();
@@ -91,8 +89,6 @@ void HMC_class::run() {
         if ((i % params->print_info_every == 0)) {
             printf("step %d: K = %.12g  V = %.12g exp_mdh = %.12g\n", i, Kf*tokcal, Vf*tokcal, exp_mdh);
         }
-        Kokkos::fence();
-
         if (i < params->thermalization_steps) {
             Vi = Vf;
             Ki = Kf;
@@ -123,9 +119,11 @@ void HMC_class::run() {
     printf("time for HMC: %g  s\n", timer.seconds());
     proposal_calc_manager->print_timings();
     if (target_calc_manager != proposal_calc_manager) target_calc_manager->print_timings();
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     if (integrator->particles->neighbor_list_used) {
         printf("time for Neighbor list builds: %g s\n",particles->neighbor_list->time_list_build);
     }
+#endif
 }
 
 void HMC_class::run_umbrella_sampling() {
@@ -151,11 +149,9 @@ void HMC_class::run_umbrella_sampling() {
     double beta = integrator->particles->get_beta();
     proposal_calc_manager->compute_force();
 
-    Kokkos::fence();
     Kokkos::deep_copy(integrator->particles->h_x, integrator->particles->x);
     for (int i = 1; i <= params->Ntrajectories; i++) {
-        Kokkos::Timer timer_traj;
-        integrator->particles->hb();
+        if (i > 1 || params->hb_momenta) integrator->particles->hb();
         double Ki = integrator->particles->compute_kinetic_E();
         integrator->integrate();
 
@@ -170,8 +166,6 @@ void HMC_class::run_umbrella_sampling() {
         if (!volume_moves && (i % params->print_info_every == 0)) {
             printf("step %d: K = %.12g  V = %.12g exp_mdh = %.12g\n", i, Kf*tokcal, Vf*tokcal, exp_mdh);
         }
-        Kokkos::fence();
-
         if (i < params->thermalization_steps) {
             Vi = Vf;
             Ki = Kf;
@@ -359,9 +353,11 @@ void HMC_class::run_umbrella_sampling() {
     }
     proposal_calc_manager->print_timings();
     if (target_calc_manager != proposal_calc_manager) target_calc_manager->print_timings();
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     if (integrator->particles->neighbor_list_used) {
         printf("time for Neighbor list builds: %g s\n",particles->neighbor_list->time_list_build);
     }
+#endif
 }
 
 void HMC_class::run_VolumeMoveHMC() {
@@ -381,8 +377,6 @@ void HMC_class::run_VolumeMoveHMC() {
     double beta = integrator->particles->get_beta();
     proposal_calc_manager->compute_force();
 
-    Kokkos::fence();
-
     Kokkos::deep_copy(integrator->particles->h_x, integrator->particles->x);
 
     size_t volume_acceptance = 0;
@@ -391,10 +385,9 @@ void HMC_class::run_VolumeMoveHMC() {
     // start NPT run 
     // every cycle attempts a HMC move and then a Volume move
     for (int i = 1; i <= params->Ntrajectories; i++) {
-        Kokkos::Timer timer_traj;
 
         // HMC move
-        integrator->particles->hb(); // set initial momenta
+        if (i > 1 || params->hb_momenta) integrator->particles->hb(); // set initial momenta
         double Ki = integrator->particles->compute_kinetic_E();
         integrator->integrate();
 
@@ -402,7 +395,6 @@ void HMC_class::run_VolumeMoveHMC() {
         double Kf = integrator->particles->compute_kinetic_E();
         double dh = beta * (Kf + Vf - Ki - Vi);
         double exp_mdh = exp(-dh);
-        Kokkos::fence();
 
         // accept/reject HMC move
         if (i < params->thermalization_steps) {
@@ -584,9 +576,11 @@ void HMC_class::run_VolumeMoveHMC() {
     proposal_calc_manager->print_timings();
     if (target_calc_manager != proposal_calc_manager) target_calc_manager->print_timings();
 
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     if (integrator->particles->neighbor_list_used) {
         printf("time for Neighbor list builds: %g s\n",particles->neighbor_list->time_list_build);
     }
+#endif
 }
 
 void HMC_class::run_MD() {
@@ -599,8 +593,6 @@ void HMC_class::run_MD() {
 
     double beta = integrator->particles->get_beta();
     target_calc_manager->compute_force();
-
-    Kokkos::fence();
 
     // hb momenta
     if (params->hb_momenta) {
@@ -618,7 +610,6 @@ void HMC_class::run_MD() {
             double Kf = integrator->particles->compute_kinetic_E();
             printf("step %d: K = %.12g  V = %.12g H = %.12g \n", i, Kf*tokcal, Vf*tokcal, (Kf+Vf)*tokcal);
         }
-        Kokkos::fence();
         if ((i % params->save_every == 0)) {
             double Vf = target_calc_manager->compute_potential();
             double Kf = integrator->particles->compute_kinetic_E();

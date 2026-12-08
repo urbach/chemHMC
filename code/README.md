@@ -42,6 +42,10 @@ git submodule update --init --recursive
 
 Kokkos can be built for different devices
 
+Detailed potential, force and neighbor-list timings are enabled by default.
+Configure with `-DCHEMHMC_ENABLE_DETAILED_TIMING=OFF` to remove these timers and
+the LJ neighbor-list force fence used for timing. Total run timing remains enabled.
+
 # Optional potential backends
 
 MLIAP, MBX, and DeePMD are disabled by default. You can build the core from `code/`

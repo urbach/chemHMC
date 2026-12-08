@@ -35,9 +35,6 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
     x_last = Kokkos::View<double*[3]>("x_last", N);
     h_x_last = Kokkos::create_mirror_view(x_last);
 
-    disp2 = Kokkos::View<double*>("disp2", N);
-    h_disp2 = Kokkos::create_mirror_view(disp2);
-
     Kokkos::deep_copy(h_verlet_list, 0);
     Kokkos::deep_copy(verlet_list, h_verlet_list);
     
@@ -48,12 +45,12 @@ void Neighbor_list::init_verlet_list(YAML::Node& doc, particles_instance& partic
     h_neighbour_count = Kokkos::create_mirror_view(neighbour_count);
 
     build(particles);
-    Kokkos::deep_copy(x_last, particles.x);
-    Kokkos::deep_copy(disp2, 0.0);
 }
 
 void Neighbor_list::build_verlet_list(particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer neighbor_timer;
+#endif
     // First check if atoms have moved sufficiently since last build, if not,
     // we can skip a new build
     const int N  = particles.N;
@@ -63,13 +60,13 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
     const double ihL2 = particles.inverse_halved_L[2];
     if (L0 != built_L_[0] || L1 != built_L_[1] || L2 != built_L_[2]) {
         build(particles);
-        Kokkos::deep_copy(disp2, 0.0);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
         time_list_build += neighbor_timer.seconds();
+#endif
         return;
     }
     auto x     = particles.x;
     auto xlast = x_last;
-    auto disp  = disp2;
 
     double max_disp2 = 0.0;
     Kokkos::parallel_reduce(
@@ -86,19 +83,18 @@ void Neighbor_list::build_verlet_list(particles_instance& particles) {
             dz -= int(dz * ihL2) * L2;
 
             double d2 = dx*dx + dy*dy + dz*dz;
-            disp(i) = d2;
-            lmax = (lmax < disp(i)) ? disp(i) : lmax;
+            lmax = (lmax < d2) ? d2 : lmax;
         },
         Kokkos::Max<double>(max_disp2)
     );
 
     if (max_disp2 >= 0.25 * skin_distance_squared) {
         build(particles);
-        Kokkos::deep_copy(x_last, x);
-        Kokkos::deep_copy(disp2, 0.0);
     }
 
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_list_build += neighbor_timer.seconds();
+#endif
 }
 
 void Neighbor_list::build(particles_instance& particles) {

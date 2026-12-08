@@ -22,9 +22,8 @@ void Neighbor_list_cell::build(particles_instance& particles) {
     const int N = particles.N;
     const double cutoff_squared = neighbor_cutoff_squared;
 
-    Kokkos::deep_copy(neighbour_count, 0);
-    Kokkos::deep_copy(verlet_list, 0);
     if (cutoff_squared == 0.0) {
+        Kokkos::deep_copy(neighbour_count, 0);
         record_build(particles);
         return;
     }
@@ -41,9 +40,16 @@ void Neighbor_list_cell::build(particles_instance& particles) {
         stencil[d] = std::min(3, cells[d]);
     }
 
-    Kokkos::View<int***> head("cell_head", cells[0], cells[1], cells[2]);
-    Kokkos::View<int*> next("cell_next", N);
-    Kokkos::View<int*[dim_space]> atom_cell("atom_cell", N);
+    auto& head = this->head;
+    auto& next = this->next;
+    auto& atom_cell = this->atom_cell;
+    if (head.extent(0) != cells[0] || head.extent(1) != cells[1] || head.extent(2) != cells[2]) {
+        head = Kokkos::View<int***>("cell_head", cells[0], cells[1], cells[2]);
+    }
+    if (next.extent(0) != N) {
+        next = Kokkos::View<int*>("cell_next", N);
+        atom_cell = Kokkos::View<int*[dim_space]>("atom_cell", N);
+    }
     Kokkos::deep_copy(head, -1);
 
     Kokkos::parallel_for(

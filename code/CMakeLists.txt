@@ -5,6 +5,7 @@ project(chemHMC CXX)
 option(CHEMHMC_ENABLE_MLIAP "Build the MLIAP backend" OFF)
 option(CHEMHMC_ENABLE_MBX "Build the MBX backend" OFF)
 option(CHEMHMC_ENABLE_DEEPMD "Build the DeePMD backend" OFF)
+option(CHEMHMC_ENABLE_DETAILED_TIMING "Measure individual potentials, forces and neighbor lists" ON)
 
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
   set(CMAKE_CUDA_ARCHITECTURES 86)

@@ -84,6 +84,35 @@ void Input_reader::parse_input(int argc, char** argv) {
     assign_ids();
     read_xyz();
     populate_calc_list(doc);
+    if (doc["lammps_data_file"] && params_ptr->hb_momenta) {
+        std::ifstream infile(doc["lammps_data_file"].as<std::string>());
+        std::string line;
+        bool inVelocitySection = false;
+        int velocity_count = 0;
+        while (std::getline(infile, line)) {
+            if (line.find("Velocities") != std::string::npos) {
+                inVelocitySection = true;
+                continue;
+            }
+            if (inVelocitySection) {
+                std::istringstream iss(line);
+                int id;
+                double vx, vy, vz;
+                if (iss >> id >> vx >> vy >> vz) {
+                    id -= 1;
+                    double m = particles_ptr->h_atom_type_list(particles_ptr->h_id(id)).mass;
+                    particles_ptr->h_p(id,0) = m*vx;
+                    particles_ptr->h_p(id,1) = m*vy;
+                    particles_ptr->h_p(id,2) = m*vz;
+                    if (++velocity_count == particles_ptr->N) break;
+                }
+            }
+        }
+        if (inVelocitySection) {
+            Kokkos::deep_copy(particles_ptr->p, particles_ptr->h_p);
+            params_ptr->hb_momenta = false;
+        }
+    }
 }
 
 void Input_reader::parse_simulation_parameters(YAML::Node& doc) {
@@ -368,7 +397,6 @@ void Input_reader::assign_ids() {
         infile.close();
         Kokkos::deep_copy(particles_ptr->id, particles_ptr->h_id);
         Kokkos::deep_copy(particles_ptr->mol_id, particles_ptr->h_mol_id);
-        Kokkos::fence();
         return;
     }
     // if we have a normal .xyz file we need to assign ids by comparing labels
@@ -404,7 +432,6 @@ void Input_reader::assign_ids() {
         }
     }
     Kokkos::deep_copy(particles_ptr->id, particles_ptr->h_id);
-    Kokkos::fence();
 }
 
 void Input_reader::read_xyz() {

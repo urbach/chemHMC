@@ -66,14 +66,20 @@ double DeePMD::evaluate(const particles_instance& particles)
 }
 
 double DeePMD::potential(const particles_instance& particles) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer deepmd_timer;
+#endif
     double energy = evaluate(particles);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_potential += deepmd_timer.seconds();
+#endif
     return energy*evtointernal;
 }
 
 void DeePMD::force(const particles_instance& particles, type_f& f) {
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     Kokkos::Timer deepmd_timer;
+#endif
     evaluate(particles);
     Kokkos::deep_copy(h_f, f);
 
@@ -84,5 +90,7 @@ void DeePMD::force(const particles_instance& particles, type_f& f) {
     }
 
     Kokkos::deep_copy(f, h_f);
+#ifdef CHEMHMC_ENABLE_DETAILED_TIMING
     time_force += deepmd_timer.seconds();
+#endif
 }

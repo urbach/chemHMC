@@ -16,8 +16,6 @@ public:
     Kokkos::View<int**>::HostMirror h_verlet_list;
     Kokkos::View<double*[3]> x_last;
     Kokkos::View<double*[3]>::HostMirror h_x_last;
-    Kokkos::View<double*> disp2;
-    Kokkos::View<double*>::HostMirror h_disp2;
 
     int update_every;
     int moves_since_last_update = 0;
@@ -55,6 +53,11 @@ public:
     void build_verlet_list(particles_instance& particles) override;
     void build_initial_verlet_list(particles_instance& particles) override;
     void build(particles_instance& particles) override;
+
+private:
+    Kokkos::View<int***> head;
+    Kokkos::View<int*> next;
+    Kokkos::View<int*[dim_space]> atom_cell;
 };
 
 #endif

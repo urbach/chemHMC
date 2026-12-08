@@ -50,6 +50,10 @@ add_library(chemHMC STATIC ${chemHMC_header} ${chemHMC_scr})
 target_link_libraries(chemHMC PUBLIC ${YAML_CPP_LIBRARIES} Kokkos::kokkos)
 set_target_properties(chemHMC PROPERTIES LINKER_LANGUAGE CXX)
 
+if(CHEMHMC_ENABLE_DETAILED_TIMING)
+    target_compile_definitions(chemHMC PUBLIC CHEMHMC_ENABLE_DETAILED_TIMING)
+endif()
+
 if(CHEMHMC_ENABLE_MLIAP)
     target_sources(chemHMC PRIVATE
         ../modules/potentials/MLIAP/mliap.cpp

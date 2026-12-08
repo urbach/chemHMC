@@ -13,14 +13,12 @@ void VELOCITY_VERLET_SHAKE::integrate() {
     find_shake_clusters();
     apply_RATTLE();
     calc_manager->compute_force();
-    Kokkos::fence();
     for (size_t i = 0; i < steps; i++) {
         particles->update_momenta(dt / 2.);
         apply_SHAKE();
         particles->neighbor_list->build_verlet_list(*particles);
         
         calc_manager->compute_force();
-        Kokkos::fence();
         particles->update_momenta(dt / 2.);
         apply_RATTLE();
     }
@@ -691,7 +689,6 @@ void VELOCITY_VERLET_SHAKE::generate_trial_momenta() {
     auto& p = particles->p;
     this->trial_momenta = Kokkos::View<double*[3]>("trial_momenta",particles->N);
     Kokkos::deep_copy(trial_momenta,p);
-    Kokkos::fence();
 }
 
 void VELOCITY_VERLET_SHAKE::RATTLE_size_1_cluster() {
