@@ -122,7 +122,7 @@ scheme_n4_q3 = {"dts": dts,
 
 scheme_OMF4 = {"dts": dts,
                "data_dir": directory + "OMF4/argon_low_",
-               "cycles": 4,
+               "cycles": 5,
                "color": "darkviolet",
                "style": "dashed",
                "label": r"$\textrm{Omelyan \textit{et al.}: } n=4$"}
