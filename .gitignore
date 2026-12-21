@@ -69,3 +69,14 @@ code/argon_testsystem/low_dens/leapfrog2/
 code/argon_testsystem/low_dens/omelyan2/
 code/argon_testsystem/low_dens/forest_ruth4/
 code/argon_testsystem/low_dens/OMF4/
+
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.toc
+*.pyc
+
+code/argon_testsystem/Notes/Notes.pdf
