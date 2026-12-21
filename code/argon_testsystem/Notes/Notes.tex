@@ -1,0 +1,611 @@
+\documentclass[11pt,a4paper]{article}
+
+% ------------------------------------------------------------------ packages
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{bm}
+\usepackage{siunitx}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=green!40!black,urlcolor=blue!60!black]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+
+\graphicspath{{../Plots/}{Figures/}}
+\sisetup{range-phrase=--, range-units=single}
+
+% ------------------------------------------------------------------ macros
+\newcommand{\todo}[1]{\textcolor{red!70!black}{[TODO: #1]}}
+\newcommand{\bigO}{\mathcal{O}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\Ht}{\tilde{H}}
+\newcommand{\rc}{r_{\mathrm{c}}}
+\newcommand{\ron}{r_{\mathrm{on}}}
+\newcommand{\kT}{k_{\mathrm{B}}T}
+\newcommand{\Err}{\mathrm{Err}}
+\newcommand{\drift}[1]{\mathcal{Q}(#1)}   % position update, flow of the kinetic part A
+\newcommand{\kick}[1]{\mathcal{P}(#1)}    % momentum update, flow of the potential part B
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{High-order symplectic integrators for molecular dynamics\\[0.3em]
+       \large Project notes}
+\author{Marko Maležič}
+\date{\today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+% ======================================================================
+\section{Introduction}
+\label{sec:intro}
+
+\subsection{Molecular dynamics and symplectic integrators}
+
+In (ab initio) molecular dynamics (MD) the nuclei move classically under the Hamiltonian
+\begin{equation}
+  H(\bm q,\bm p) = A(\bm p) + B(\bm q), \qquad
+  A(\bm p) = \sum_i \frac{\bm p_i^2}{2m_i}, \qquad B(\bm q) = V(\bm q),
+  \label{eq:H}
+\end{equation}
+where in ab initio MD (AIMD) the potential $V$ and the forces $-\nabla V$ come from an electronic-structure
+calculation at every nuclear configuration \cite{CarParrinello1985,MarxHutter2009}.
+Both parts of $H$ can be integrated exactly on their own:
+the kinetic part $A$ gives a \emph{drift} $\drift{t}\colon \bm q \mapsto \bm q + t\,M^{-1}\bm p$,
+and the potential part $B$ a \emph{kick} $\kick{t}\colon \bm p \mapsto \bm p - t\,\nabla V(\bm q)$.
+A splitting (composition) scheme with step $h$ alternates them. In the \emph{AB} ordering, which starts with a drift,
+\begin{equation}
+  \Psi_h^{AB} = \drift{a_0 h}\,\kick{b_0 h}\,\drift{a_1 h}\,\kick{b_1 h}\cdots\kick{b_{q-1}h}\,\drift{a_q h},
+  \label{eq:AB}
+\end{equation}
+applied from left to right, and in the \emph{BA} ordering the roles of the two flows are swapped,
+$\Psi_h^{BA} = \kick{b_0 h}\,\drift{a_0 h}\cdots\drift{a_{q-1}h}\,\kick{b_q h}$.
+Every kick needs one force evaluation, so a scheme with $q$ kicks per step (``$q$ cycles'') costs $q$ force evaluations per step;
+for symmetric schemes the first and last kick of consecutive BA steps are merged (first same as last).
+Consistency requires $\sum_i a_i = \sum_i b_i = 1$, and the remaining coefficients are chosen to cancel the error terms
+up to the desired order $p$.
+The simplest case, $q=1$ in the BA ordering with $b=(\tfrac12,\tfrac12)$, $a=(1)$, is the velocity Verlet or leapfrog
+scheme \cite{Verlet1967,Swope1982}, which is the standard integrator of MD and AIMD.
+
+Splitting schemes are \emph{symplectic} and, when the coefficients are symmetric, \emph{time reversible}.
+The central result for their long-time behaviour is backward error analysis
+\cite{BenettinGiorgilli1994,HairerLubichWanner2006,LeimkuhlerReich2004}:
+the numerical map $\Psi_h$ is, up to exponentially small terms, the exact time-$h$ flow of a modified Hamiltonian
+\begin{equation}
+  \Ht = H + h^p H_{p+1} + h^{p+2} H_{p+3} + \dots
+  \label{eq:modH}
+\end{equation}
+Since $\Ht$ is conserved, the energy error stays bounded and oscillates instead of drifting,
+\begin{equation}
+  \bigl|H(\bm z_n) - H(\bm z_0)\bigr| = h^p \bigl|H_{p+1}(\bm z_n) - H_{p+1}(\bm z_0)\bigr| + \bigO(h^{p+2})
+  \le C\,h^p \qquad \text{for}\quad nh \lesssim e^{c/h},
+  \label{eq:bounded}
+\end{equation}
+provided $V$ is smooth.
+This, together with its simplicity, a single force evaluation per step and good stability
+(for a harmonic mode of frequency $\omega$ leapfrog is stable for $h\omega<2$), is why velocity Verlet is used almost
+universally in MD.
+
+\subsection{Higher-order splitting schemes}
+
+Higher-order schemes have a long history: the fourth-order scheme of Forest and Ruth \cite{ForestRuth1990},
+the compositions of Yoshida and Suzuki \cite{Yoshida1990,Suzuki1990}, and optimised schemes with more stages
+by McLachlan, Omelyan et al.\ and Blanes and Moan \cite{McLachlan1995,OmelyanMryglodFolk2002,BlanesMoan2002}.
+A scheme of order $p$ with $q$ force evaluations per step is characterised by its leading error,
+the norm $\Err_p$ of the coefficients of the order-$(p+1)$ terms in \cref{eq:modH}, by the next-order error
+$\Err_{p+2}$, and by its cost.
+
+Three classes of schemes have to be distinguished \cite{BlanesCasasMurua2024}.
+\emph{Compositions} of leapfrog (Forest--Ruth, Yoshida, Suzuki, Kahan--Li, Sofroniou--Spaletta
+\cite{ForestRuth1990,Yoshida1990,Suzuki1990,KahanLi1997,SofroniouSpaletta2005}) work for any symmetric second-order
+method but need many stages.
+\emph{General splittings} \cref{eq:AB} have more free coefficients and work for any separable $H = A + B$.
+If, as in MD, the kinetic energy is quadratic in $\bm p$ with a constant mass matrix, the nested commutator
+$[B,[B,[B,A]]]$ vanishes and many order conditions drop out; schemes that use this are called
+\emph{Runge--Kutta--Nyström} (RKN) splitting methods, and for them the roles of $A$ and $B$ cannot be interchanged.
+A symmetric scheme has $q-1$ free coefficients, and the number of order conditions at degrees $3, 5, 7$ is
+$2, 6, 18$ for general splittings but only $2, 4, 10$ for RKN schemes.
+Counting parameters, generic solutions of order 6 therefore need $q \ge 9$ in general but $q\ge 7$ for RKN schemes,
+and of order 8 $q\ge 27$ against $q \ge 17$.
+These are only generic counts: compositions of leapfrog satisfy many conditions at once and reach order 6 with $q=7$
+(Yoshida) and order 8 with $q = 15$ (McLachlan, Kahan--Li); our order-8 search contains them, and also a few
+non-composition schemes with $q = 15$ and 16 (\cref{sec:summary}).
+Optimised RKN schemes are known at order 4 ($q = 4$--$6$ \cite{McLachlan1995,BlanesMoan2002,OmelyanMryglodFolk2002}),
+order 6 ($q=7$ \cite{OkunborSkeel1994}, $q = 11$ and $14$ \cite{BlanesMoan2002}) and order 8
+($q = 17$--$19$ \cite{BlanesCasasEscorihuela2022}), each optimised over at most a few free parameters.
+
+Our schemes \todo{reference} are RKN schemes: the sixth-order schemes reach their order only when $A$ is the kinetic
+part (with the roles swapped they are of order 4).
+For given $p$ and $q$ our search gives many schemes in both orderings, from which the error, the efficiency and the
+distance from the origin of every scheme are known.
+At order 4 the best scheme ($q=6$) is, up to differences of $2\times10^{-3}$ in the coefficients, the RKN scheme of
+Blanes and Moan \cite{BlanesMoan2002}, and at $q=7$ the search contains the scheme of Okunbor and Skeel
+\cite{OkunborSkeel1994}; the sixth-order families extend the known schemes to every $q = 7$--$14$, with a large number
+of schemes that have not been studied in practice (up to about $3\times10^4$ at $q=14$).
+For $p\ge 6$ the AB and BA orderings give different sets of schemes with different efficiencies.
+\todo{define the efficiency measure used in the search}
+
+Whether a higher-order scheme is \emph{useful} is a different question from whether it is accurate.
+Velocity Verlet is hard to beat in two situations that cover most MD practice:
+when the time step is limited by stability rather than accuracy, and when the required accuracy is low.
+The rest of this introduction collects the situations in which higher order can be expected to pay off,
+and the effects that work against it. These are the questions this project tests.
+
+\subsection{When does higher order pay off?}
+\label{sec:payoff}
+
+\paragraph{No automatic gain from long simulation times.}
+For product formulas in quantum simulation the error of the state grows linearly in time,
+$\epsilon \sim t\,h^p$, so reaching a fixed accuracy costs $N \sim t^{1+1/p}\epsilon^{-1/p}$ steps
+and higher orders gain more the longer the simulation \cite{Childs2021}.
+For the \emph{energy} in classical MD there is no such factor: by \cref{eq:bounded} the energy error is bounded
+independently of $t$, so the step needed for a given energy accuracy does not depend on the length of the run and the
+cost is linear in $t$ for every order.
+(The trajectory error does grow with $t$, but in chaotic many-body systems it grows exponentially for any integrator,
+so it is not a meaningful target.)
+Our argon runs confirm this: at fixed $h$ the RMS energy error stops growing after about \SI{1}{\pico\second}
+(\cref{sec:argon}).
+Long times matter in three indirect ways:
+(i)~the bound \cref{eq:bounded} holds only for $nh \lesssim e^{c/h}$, so close to the stability limit longer runs
+are more likely to go unstable;
+(ii)~errors that break the backward-error picture, such as a non-smooth potential (\cref{sec:cutoff}),
+round-off and incomplete SCF convergence in AIMD, accumulate with time and set an accuracy floor that no
+integrator order removes;
+(iii)~for time averages the integrator bias is $\bigO(h^p)$ while the statistical error decreases as $t^{-1/2}$;
+keeping the bias below the statistical error requires $h^p \lesssim t^{-1/2}$, i.e.\ a cost
+$\sim t^{1+1/(2p)}$, which does favour higher orders for long runs.
+
+\paragraph{Hybrid Monte Carlo and large systems.}
+In hybrid Monte Carlo (HMC) \cite{Duane1987} an MD trajectory of length $\tau$ is used as a proposal that is accepted
+with probability $\min(1, e^{-\Delta H})$.
+The energy error $\Delta H$ is extensive: for a system of $N$ particles (or lattice volume $V$) it is a sum of nearly
+independent local contributions, with $\langle \Delta H\rangle \propto N h^{2p}$, and the acceptance rate is
+approximately $\operatorname{erfc}\bigl(\tfrac12\sqrt{\langle\Delta H\rangle}\bigr)$
+\cite{GuptaKilcupSharpe1988,KennedyPendleton1991}.
+Keeping the acceptance fixed as the system grows therefore requires $h \propto N^{-1/(2p)}$, and with a force evaluation
+costing $\propto N$ the cost per trajectory scales as
+\begin{equation}
+  \text{cost} \propto N^{1+1/(2p)}:\qquad N^{5/4}\ \text{(leapfrog)},\quad N^{9/8}\ (p=4),\quad N^{13/12}\ (p=6).
+  \label{eq:creutz}
+\end{equation}
+Creutz derived the $V^{5/4}$ scaling for leapfrog \cite{Creutz1988}, and Creutz and Gocksch showed that higher-order
+integrators improve the exponent towards one \cite{CreutzGocksch1989}.
+This is the HMC analogue of the $t^{1+1/p}$ scaling of product formulas, with the system size playing the role of the
+time, and it is the reason why lattice QCD has moved from leapfrog to Omelyan-type and higher-order integrators
+\cite{TakaishiDeForcrand2006}.
+In MD with an intensive accuracy target (energy error per atom) this argument does not apply, but in HMC, where the
+total $\Delta H$ enters the acceptance test, it does: \emph{the statement ``HMC does not need an accurate integrator''
+holds for small systems and fails for large ones.}
+Since chemHMC is an HMC code, testing \cref{eq:creutz} with our schemes, by measuring the acceptance rate and the
+cost per independent sample as a function of $N$, is a direct test of their usefulness.
+
+\paragraph{Ab initio MD.}
+In AIMD the cost of the simulation is almost entirely the number of force evaluations (each an SCF calculation),
+and the time step is chosen for accuracy, not for stability:
+the usual $h \approx \SI{0.5}{\femto\second}$ gives $h\omega \approx 0.35$ for the fastest O--H stretch
+(period $\approx\SI{9}{\femto\second}$), far below the leapfrog limit $h\omega = 2$.
+There is therefore room for schemes that reach the same energy conservation with fewer force evaluations.
+Two practical issues need to be checked:
+the SCF calculations are usually started from wavefunctions extrapolated from previous steps
+\cite{Kolafa2004,Niklasson2008}, which assumes equally spaced times, while composition schemes evaluate forces at
+irregular (sometimes backward) times; and incomplete SCF convergence breaks symplecticity and time reversibility and
+causes an energy drift that limits the useful accuracy.
+
+\subsection{Instabilities}
+\label{sec:stability}
+
+For a harmonic mode the step of a splitting scheme is a $2\times2$ matrix, and the scheme is stable while its trace
+satisfies $|\operatorname{tr}| < 2$; the first $h\omega$ where this fails is the linear stability limit
+\cite{McLachlanGray1997,BlanesCasasSanzSerna2014}.
+A scheme with $q$ force evaluations could at best be stable up to $h\omega = 2q$ (a sequence of $q$ leapfrog steps),
+but high-order schemes come nowhere near this.
+\Cref{tab:stability} lists the limits of some of our schemes: per step they are 1--5 times as stable as a single
+leapfrog step, so per force evaluation they are 1.3--15 times more restricted.
+Almost every multi-stage scheme also has narrow resonance gaps at $h\omega \approx \pi, 2\pi, \dots$, where the trace,
+$\operatorname{tr} \approx 2\cos h\omega$, touches $\pm2$.
+For good schemes these gaps are about $10^{-3}$ wide with a growth of $10^{-4}$--$10^{-2}$ per step;
+we quote the start of the first unstable interval with a growth of more than \SI{1}{\percent} per step as the limit,
+and the strict limit (first $|\operatorname{tr}| > 2$) separately.
+This is what we observe in the argon runs: all schemes become unstable at a similar step $h \approx \SIrange{50}{100}{\femto\second}$
+per step, independently of $q$.
+At low cost leapfrog therefore wins, and the high-order schemes only take over once the cost allows steps well
+inside their stable range.
+Beyond linear stability, MD integrators also show nonlinear resonance instabilities \cite{Schlick1998},
+and the time-of-validity $e^{c/h}$ in \cref{eq:bounded} makes the effective stability limit decrease slowly
+(logarithmically) with the length of the run.
+Including the stability limit as a second criterion in the scheme search, next to $\Err_p$, is a natural extension.
+
+\begin{table}[ht]
+  \centering
+  \caption{Linear stability limits $(h\omega)_{\max}$ of some schemes, from their coefficients.}
+  \label{tab:stability}
+  \begin{tabular}{lrrrr}
+    \toprule
+    scheme & $q$ & per step & per force evaluation & strict \\
+    \midrule
+    leapfrog (\code{n2q1BA\#0})       &  1 & 2.00 & 2.00 & 2.00 \\
+    Omelyan, order 2 (\code{n2q2BA\#0}) &  2 & 2.55 & 1.28 & 2.55 \\
+    Forest--Ruth (\code{n4q3BA\#0})   &  3 & 1.57 & 0.52 & 1.57 \\
+    \code{n4q6BA\#0}                  &  6 & 5.07 & 0.85 & 3.16 \\
+    \code{n6q7BA\#0}                  &  7 & 5.09 & 0.73 & 3.16 \\
+    \code{n6q13BA\#0}                 & 13 & 6.06 & 0.47 & 3.14 \\
+    \code{n6q13AB\#283}               & 13 & 10.13 & 0.78 & 3.14 \\
+    \code{n6q14BA\#21}                & 14 & 9.66 & 0.69 & 3.14 \\
+    \code{n6q14BA\#0}                 & 14 & 1.83 & 0.13 & 1.83 \\
+    Blanes--Moan RKN, order 6 (\code{BM02\_RKN6q11BA}) & 11 & 9.07 & 0.82 & 3.14 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\subsection{Questions for this project}
+
+\begin{enumerate}
+  \item Do the new fourth- and sixth-order schemes reach their order and their predicted error constants in a real
+        MD system, and how well does the theoretical error $\Err_p$ predict the measured energy error?
+  \item Which schemes are best at a fixed cost, and how does this depend on the ordering (AB/BA), on $q$ and on the
+        accuracy target?
+  \item How do the stability limits of the schemes enter, and can they be predicted from the coefficients?
+  \item Where do the new schemes beat leapfrog and the best known schemes in practice:
+        HMC for growing system size \cref{eq:creutz}, AIMD at the accuracies used there, and long simulations of
+        dynamical or averaged observables?
+\end{enumerate}
+
+% ======================================================================
+\section{Argon test system}
+\label{sec:argon}
+
+\subsection{System and simulation set-up}
+
+The test system is argon with a Lennard-Jones (LJ) pair potential,
+\begin{equation}
+  V_{\mathrm{LJ}}(r) = 4\varepsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^{6}\right],
+  \qquad \varepsilon = \SI{0.237949}{kcal/mol},\quad \sigma = \SI{3.405}{\angstrom},\quad m = \SI{39.950}{u},
+\end{equation}
+cut off at $\rc = \SI{12}{\angstrom}$ ($\approx 3.5\sigma$), in two boxes with periodic boundary conditions:
+\begin{itemize}
+  \item low density: 500 atoms in a $(\SI{100}{\angstrom})^3$ box, $\rho = \SI{5e-4}{\angstrom^{-3}}$,
+        mean spacing \SI{12.6}{\angstrom}, a dilute gas;
+  \item high density: 700 atoms in a $(\SI{32}{\angstrom})^3$ box, $\rho = \SI{0.0214}{\angstrom^{-3}}$,
+        about the density of liquid argon (a dense supercritical fluid at \SI{300}{\kelvin}).
+\end{itemize}
+The simulations use the chemHMC code (Kokkos, OpenMP) in microcanonical (NVE) mode.
+The initial positions come from the configuration files, the initial momenta are drawn from the
+Maxwell--Boltzmann distribution at \SI{300}{\kelvin} with a given random seed, and the energy error
+$\Delta E(t) = E(t) - E(0)$ is recorded after every step.
+Internal units are \si{u}, \si{\angstrom} and \si{\femto\second}; energies are in
+$\si{u.\angstrom^2.\femto\second^{-2}} = \SI{2390.06}{kcal/mol}$, so that
+$\kT = \SI{0.596}{kcal/mol} = \SI{2.49e-4}{u.\angstrom^2.\femto\second^{-2}}$ at \SI{300}{\kelvin}.
+Pairs are found with a Verlet neighbour list with cut-off $\rc$ plus a skin of $0.1\rc$, rebuilt whenever an atom has
+moved more than half the skin since the last build.
+The splitting schemes \cref{eq:AB} are implemented as the integrators \code{GENERAL\_AB} and \code{GENERAL\_BA},
+which read the coefficients $a$ (drifts) and $b$ (kicks) from the input file.
+
+\subsection{Treatment of the cutoff}
+\label{sec:cutoff}
+
+The LJ interaction has to be brought to zero at $\rc$, and how this is done decides how smooth the potential is.
+chemHMC offers four treatments (option \code{cutoff\_scheme}), see \cref{fig:cutoff} and
+\cite{AllenTildesley2017,ToxvaerdDyre2011}:
+\begin{align}
+  \text{none:}\quad        & V(r) = V_{\mathrm{LJ}}(r), \\
+  \text{shift:}\quad       & V(r) = V_{\mathrm{LJ}}(r) - V_{\mathrm{LJ}}(\rc), \\
+  \text{force\_shift:}\quad & V(r) = V_{\mathrm{LJ}}(r) - V_{\mathrm{LJ}}(\rc) - (r-\rc)\,V_{\mathrm{LJ}}'(\rc), \\
+  \text{switch:}\quad      & V(r) = V_{\mathrm{LJ}}(r)\,S(x), \qquad x = \frac{r-\ron}{\rc-\ron}, \\
+                           & S(x) = 1 - x^5\bigl(126 - 420x + 540x^2 - 315x^3 + 70x^4\bigr), \notag
+\end{align}
+all for $r<\rc$ and zero beyond, with $S=1$ for $r<\ron$ and $\ron = \SI{10}{\angstrom}$.
+The polynomial $S$ goes from 1 to 0 with its first four derivatives vanishing at both ends,
+so the switched potential and its first four derivatives are continuous.
+\Cref{tab:cutoff} summarises what is continuous at $\rc$.
+The energy-shifted potential is the usual default in production codes (LAMMPS \code{pair\_modify shift},
+GROMACS \code{Potential-shift}); switched potentials are also standard (CHARMM-type switching, GROMACS
+\code{Potential-switch}).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{cutoff_schemes.pdf}
+  \caption{Argon LJ potential with the four cutoff treatments ($\rc = \SI{12}{\angstrom}$,
+    $\ron = \SI{10}{\angstrom}$).
+    (a)~On the scale of the well the four are indistinguishable.
+    (b)--(d)~Potential, force and $V''$ near the cutoff. Filled and open circles mark the values just below and just
+    above $\rc$ where a quantity jumps: the force jumps for none and shift, $V''$ also for force\_shift.
+    Only the switch is smooth; it modifies the force in the shell \SIrange{10}{12}{\angstrom} by less than 1\% of the
+    maximal LJ force.}
+  \label{fig:cutoff}
+\end{figure}
+
+\begin{table}[ht]
+  \centering
+  \caption{Smoothness of the cutoff treatments and initial potential energy $V_0$ of the low-density box.
+    The last column is the order of the energy error caused by one pair crossing $\rc$ during a step.}
+  \label{tab:cutoff}
+  \begin{tabular}{lcccrr}
+    \toprule
+    treatment & $V$ & $V'$ (force) & $V''$ & $V_0$ [kcal/mol] & error per crossing \\
+    \midrule
+    none         & jumps      & jumps      & jumps      & $-15.758$ & $\bigO(1)$ \\
+    shift        & continuous & jumps      & jumps      & $-15.298$ & $\bigO(h)$ \\
+    force\_shift & continuous & continuous & jumps      & $-14.625$ & $\bigO(h^2)$ \\
+    switch       & continuous & continuous & continuous & $-15.620$ & $\bigO(h^5)$ \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Order reduction.}
+The bounded energy error of \cref{eq:bounded} relies on a smooth potential.
+If the $k$-th derivative of $V$ jumps at $\rc$, a pair that crosses the cutoff during a step changes the energy by
+$\bigO(h^k)$, whatever the order of the scheme, because the scheme samples the force only at discrete times and
+misplaces the crossing within the step.
+With many crossings these contributions add up (with random signs, roughly as $\sqrt{t}$), and they set a floor
+below which the energy error decreases only as $h^k$.
+With the energy-shifted potential this floor is $\bigO(h)$: the fourth- and sixth-order schemes follow their order at
+large $h$ but flatten to a local slope of about 1--1.5 at small $h$.
+In the low-density box at $T = \SI{1}{\pico\second}$ this happens for $h \lesssim \SI{20}{\femto\second}$, at
+$\max|\Delta E| \approx \numrange{e-9}{e-8}$ (internal units).
+The force-shifted potential lowers the floor by about three orders of magnitude and reduces the error per crossing
+to $\bigO(h^2)$, enough for fourth order at short times but not for sixth order:
+at $T=\SI{1}{\pico\second}$ the sixth-order schemes leave the smooth result already at $h\approx\SIrange{10}{20}{\femto\second}$.
+Only the switched potential shows the full order of all schemes.
+The floor also rises with the simulation time, since more pairs cross the cutoff in longer runs.
+
+\paragraph{Choice for this study.}
+We use the switched potential to measure the order and the efficiency of the schemes.
+It changes the physics least among the smooth options: it leaves the potential exactly unchanged below \SI{10}{\angstrom},
+and its $V_0$ is closest to the plain truncated potential (\cref{tab:cutoff}).
+The energy-shifted potential is used as the production reference, to show what the schemes give with the most common
+default.
+The practical conclusion is that higher-order integrators only pay off if the potential is smooth enough, and the
+required smoothness grows with the order and with the length of the simulation.
+\todo{check that the switch does not change the structure: compare $g(r)$ and the pressure for switch and shift at high density}
+
+\subsection{Comparison of all schemes at fixed cost}
+\label{sec:cloud}
+
+To compare all schemes of one family (order $p$, cycles $q$, both orderings) we integrate every scheme with the same
+cost, about 1000 force evaluations over $T = \SI{1}{\pico\second}$ ($N = \operatorname{round}(1000/q)$ steps), from one
+initial condition, and plot its theoretical error $\Err_p$ against its distance from the origin, coloured by the
+measured RMS of $\Delta E$ (\cref{fig:cloud}).
+The cost lies in the scaling region of all orders: above round-off and well inside the stable range ($h\approx\SI{6}{fs}$
+at $q=6$ and \SI{14}{fs} at $q=14$).
+Runs whose energy error exceeds $\kT$ are counted as diverged; they occur only for a few schemes with large errors
+(4 of the 31\,553 schemes at $q = 14$).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{cloud_n4_q6_low_switch_N167_rms_error.pdf}\\[0.5em]
+  \includegraphics[width=\textwidth]{cloud_n6_q14_low_switch_N71_rms_error.pdf}
+  \caption{All schemes of order 4 with $q=6$ (top) and of order 6 with $q=14$ (bottom), AB (left) and BA (right):
+    distance from the origin against the theoretical error $\Err_p$, coloured by the measured RMS energy error at a
+    fixed cost of about 1000 force evaluations over $T=\SI{1}{\pico\second}$
+    (low density, switched cutoff, one initial condition). Stars mark the lowest measured error.}
+  \label{fig:cloud}
+\end{figure}
+
+\paragraph{Theory predicts the measured error well, but not at the top.}
+Over a whole family the measured error follows $\Err_p$ closely: the Spearman rank correlation between theory and
+experiment is 0.77 (AB) and 0.96 (BA) at order 4, $q=6$, and 0.90 and 0.91 at order 6, $q=14$.
+Among the best schemes of a family, which differ in $\Err_p$ by less than a factor of a few, the ranking is no longer
+predicted by $\Err_p$ alone.
+Two quantities explain most of the exceptions:
+\begin{itemize}
+  \item \emph{The next-order error.} The scheme with the smallest $\Err_p$ of a family can have a very large
+        $\Err_{p+2}$. \code{n4q6AB\#0} has the highest theoretical efficiency of all order-4 schemes but
+        $\Err_6/\Err_4 = 1500$, a local slope of 5 instead of 4, and is measured 4--14 times worse than
+        the best scheme. At $q=14$ the schemes with the smallest $\Err_6$ in both orderings have
+        $\Err_8/\Err_6 = 2\times10^5$ and $10^6$ and are measured 2400 and 10\,700 times worse than the best
+        (on all of 17 initial conditions), ranking around 20\,000th of 31\,553.
+  \item \emph{The distance from the origin.} Schemes with large coefficients have large higher-order error terms;
+        most of the best measured schemes lie at distances below about 2 (exception: \code{n6q14AB\#1} at 6.0).
+\end{itemize}
+A filter $\Err_{p+2}/\Err_p \lesssim$ a few, applied before ranking by $\Err_p$, removes the pathological schemes and is
+itself model independent; it could be included in the scheme search.
+
+\paragraph{Selected schemes.}
+From the cloud plots we selected, for every order and $q$ and both orderings, a few schemes by their theoretical
+properties: the smallest $\Err_p$, a small $\Err_{p+2}/\Err_p$, a small distance and a large stability limit, with
+the measured error as a secondary criterion (file \code{scheme\_tests/selected\_schemes.txt}, 45 schemes).
+They were checked with 17 initial conditions (seeds 1--16 and 123) at the same cost and $T$:
+paired per-seed ratios between schemes have errors of \SIrange{2}{7}{\percent}, and the ranking within every $q$ is
+the same as for the single initial condition of the cloud plots (which gives a 1.3--1.8 times larger error than the
+average).
+
+\subsection{Energy error at fixed simulation time}
+\label{sec:scaling}
+
+For the selected schemes we integrate $T = \SI{100}{fs}$ with $N = 1, \dots, 1000$ steps and record
+$\max_t|\Delta E(t)|$ and the RMS of $\Delta E$ over $[0,T]$, for 17 initial conditions.
+Curves are geometric means over the initial conditions, and schemes are compared through the paired ratio of their
+RMS errors at equal cost (interpolated in $\log$--$\log$), taken initial condition by initial condition.
+This matters: at $T=\SI{100}{fs}$ the spread between initial conditions is 0.3--0.6 decades (a factor of 2--4),
+while the paired ratios have errors of \SIrange{10}{20}{\percent}.
+With a single initial condition the ranking within a $q$ can flip:
+seed 123 makes the AB schemes look best at $q = 5$ and 6 of order 4, the opposite of the average over 17 seeds.
+
+\paragraph{Best scheme of each $q$.}
+\Cref{tab:bestq} lists the best measured scheme of each $q$ and how much worse the best of the other ordering is.
+At order 4, BA wins at $q = 3, 5, 6$ and $q=4$ is a tie (at $T=\SI{1}{ps}$ \code{n4q4AB\#0} wins by a factor 1.4);
+at order 6 the winner alternates between the orderings, and $q = 9$ and $q=10$ are close to ties.
+Across $q$ the error at fixed cost decreases with $q$: at order 4, $q = 6$ is best
+(2.2, 33 and 120 times better than the best of $q = 5, 4, 3$), and at order 6 the error decreases up to $q \approx 12$
+and then levels off ($q = 12$, 13 and 14 within a factor 1.3).
+The two best order-6 schemes, \code{n6q12BA\#8} and \code{n6q14AB\#1}, are equal within errors at
+$T=\SI{100}{fs}$; at $T = \SI{1}{ps}$ \code{n6q12BA\#8} is better by a factor $1.18\pm0.02$ (on 16 of 17 initial
+conditions).
+
+\begin{table}[ht]
+  \centering
+  \caption{Best measured scheme of each $q$ (17 initial conditions, $T=\SI{100}{fs}$) at a cost of 60 (order 4) and 50
+    (order 6) force evaluations over $T$. ``Other ordering'': paired ratio of the best scheme of the other ordering.
+    ``To best'': paired ratio to the best scheme of the same order.}
+  \label{tab:bestq}
+  \begin{tabular}{rlrr@{\hspace{3em}}rlrr}
+    \toprule
+    \multicolumn{4}{c}{order 4} & \multicolumn{4}{c}{order 6} \\
+    $q$ & scheme & other ordering & to best & $q$ & scheme & other ordering & to best \\
+    \midrule
+    3 & \code{n4q3BA\#0} & 3.8 & 120 & 7  & \code{n6q7BA\#0}   & 2.8 & 23 \\
+    4 & \code{n4q4AB\#0} & 1.0 & 33  & 8  & \code{n6q8AB\#1}   & 1.8 & 8.3 \\
+    5 & \code{n4q5BA\#0} & 2.2 & 2.2 & 9  & \code{n6q9BA\#2}   & 1.3 & 5.8 \\
+    6 & \code{n4q6BA\#0} & 2.9 & 1   & 10 & \code{n6q10AB\#10} & 1.2 & 4.1 \\
+      &                  &     &     & 11 & \code{n6q11BA\#0}  & 1.8 & 1.8 \\
+      &                  &     &     & 12 & \code{n6q12BA\#8}  & 3.2 & 1 \\
+      &                  &     &     & 13 & \code{n6q13AB\#0}  & 2.3 & 1.3 \\
+      &                  &     &     & 14 & \code{n6q14AB\#1}  & 1.7 & 0.94 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Orders and the pre-asymptotic regime.}
+\Cref{fig:best} shows leapfrog and the best schemes of order 4 and 6, together with the two optimised order-6 RKN schemes
+of Blanes and Moan (\cref{sec:literature}).
+All schemes reach their order.
+For the order-6 schemes with $q \ge 11$, however, the local slope in the scaling region is 7.8--8.8 instead of 6:
+at the steps where their error is above round-off ($h \approx \SIrange{5}{20}{fs}$) the order-8 terms of the
+modified Hamiltonian still dominate, and the asymptotic slope 6 is hidden below the round-off floor
+($\approx\SI{e-15}{}$, reached at $h \lesssim \SI{5}{fs}$).
+In the regime that matters, $\Err_{p+2}$ is therefore as important as $\Err_p$.
+
+\paragraph{Across orders.}
+At equal cost the best order-6 scheme is 32 times better than the best order-4 scheme at 50 force evaluations over
+$T=\SI{100}{fs}$ and 66 times better at 70.
+Leapfrog is only competitive at the very lowest cost (a few force evaluations per \SI{100}{fs}, close to the stability
+limits, where all errors are near $\kT$); already at 12 force evaluations per \SI{100}{fs} it is 18 times worse than
+the best order-6 scheme.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{schemes_low_switch_rc12_T100_best_scaling.pdf}
+  \caption{Leapfrog, the best order-4 scheme (\code{n4q6BA\#0}, which is the RKN scheme of Blanes and Moan), our two best
+    order-6 schemes and the two optimised order-6 RKN schemes of Blanes and Moan (\code{BM02\_RKN6q11BA},
+    \code{BM02\_RKN6q14AB}); low density, switched cutoff, $T=\SI{100}{fs}$, 17 initial conditions.
+    Top: $\max|\Delta E|$ against the step and RMS of $\Delta E$ against the cost.
+    Bottom left: spread between initial conditions. Bottom right: paired ratio to \code{n6q12BA\#8} at equal cost
+    (shown only where the two schemes have a run with the same cost).}
+  \label{fig:best}
+\end{figure}
+
+\subsection{Comparison with schemes from the literature}
+\label{sec:literature}
+
+The coefficients of 30 published symmetric schemes were taken from the supplementary files of the review
+\cite{BlanesCasasMurua2024} (\url{https://www.gicas.uji.es/SplittingMethods.html}) and converted to our convention.
+Their convention was checked numerically on the Hénon--Heiles system: the RKN schemes reach their order only with $A$
+as the kinetic part, as in ours.
+Their errors $\Err_p$, $\Err_{p+2}$, efficiencies and distances were computed with our code, which reproduces the
+stored values of our own schemes to all digits.
+\Cref{tab:literature} compares them with our best schemes, in theory and in the argon runs.
+
+\begin{table}[ht]
+  \centering
+  \caption{Our best schemes against published schemes. Theory: leading error, ratio of the next-order to the leading
+    error, efficiency, distance from the origin and stability limit per step. Measured: paired ratio of the RMS energy
+    error to our best scheme of the same order at equal cost (17 initial conditions), at $T=\SI{100}{fs}$ (cost 60 for
+    order 4, 50 for order 6) and at $T=\SI{1}{ps}$ (cost 1000).
+    Kinds: RKN, general splitting (S) and composition of leapfrog (SS).}
+  \label{tab:literature}
+  \footnotesize
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{llrrrrrrr}
+    \toprule
+    scheme & kind & $\Err_p$ & $\frac{\Err_{p+2}}{\Err_p}$ & eff. & dist. & stab. & \multicolumn{2}{c}{measured} \\
+           &      &          &                              &      &       &       & \SI{100}{fs} & \SI{1}{ps} \\
+    \midrule
+    \multicolumn{9}{l}{\emph{order 4}} \\
+    \code{n4q6BA\#0} (ours)                 & RKN & \num{4.92e-6} & 1.4  & 157   & 0.85 & 5.07 & 1    & 1 \\
+    Blanes--Moan, $q=6$ \cite{BlanesMoan2002} & RKN & \num{5.54e-6} & 1.3  & 139   & 0.84 & 5.03 & 1.01 & \\
+    Blanes--Moan, $q=6$ \cite{BlanesMoan2002} & S   & \num{7.18e-5} & 0.14 & 10.8  & 0.75 & 3.13 & 11   & \\
+    McLachlan, $q=5$ \cite{McLachlan1995}     & S   & \num{1.82e-4} & 0.08 & 8.8   & 0.84 & 3.04 & 19   & \\
+    McLachlan, $q=4$ \cite{McLachlan1995}     & S   & \num{7.64e-4} & 0.11 & 5.1   & 1.39 & 3.03 & 30   & \\
+    Forest--Ruth, $q=3$ \cite{ForestRuth1990} & SS  & \num{3.83e-2} & 0.76 & 0.32  & 1.76 & 1.57 & 120  & \\
+    Suzuki, $q=5$ \cite{Suzuki1990}           & SS  & \num{1.39e-3} & 0.13 & 1.15  & 0.68 & 2.72 & 185  & \\
+    \midrule
+    \multicolumn{9}{l}{\emph{order 6}} \\
+    \code{n6q12BA\#8} (ours)                  & RKN & \num{4.10e-8} & 1.4  & 8.2   & 1.55 & 6.25 & 1    & 1 \\
+    \code{n6q14AB\#1} (ours)                  & RKN & \num{7.21e-9} & 1.6  & 18.4  & 5.99 & 6.23 & 0.94 & 1.18 \\
+    Blanes--Moan, $q=11$ \cite{BlanesMoan2002} & RKN & \num{1.17e-7} & 0.54 & 4.8  & 0.66 & 9.07 & 1.20 & 1.45 \\
+    Blanes--Moan, $q=14$ \cite{BlanesMoan2002} & RKN & \num{1.18e-8} & 1.6  & 11.2 & 0.81 & 6.15 & 4.7  & 3.56 \\
+    Okunbor--Skeel, $q=7$\rlap{$^a$} \cite{OkunborSkeel1994} & RKN & \num{1.50e-5} & 0.28 & 0.57 & 2.32 & 3.07 & 34 & \\
+    Blanes--Moan, $q=10$ \cite{BlanesMoan2002} & S   & \num{3.43e-6} & 0.43 & 0.29 & 1.45 & 6.15 & 34   & \\
+    Yoshida, $q=7$ \cite{Yoshida1990}          & SS  & \num{1.75e-3} & 0.59 & 0.005 & 1.69 & 2.27 & 980 & \\
+    Kahan--Li, $q=9$ \cite{KahanLi1997}        & SS  & \num{2.19e-4} & 0.24 & 0.009 & 1.02 & 2.53 & 630 & \\
+    Sofroniou--Spaletta, $q=13$ \cite{SofroniouSpaletta2005} & SS & \num{6.71e-6} & 0.36 & 0.031 & 0.50 & 3.07 & 1130 & \\
+    \bottomrule
+  \end{tabular}\\[0.4em]
+  \parbox{0.9\textwidth}{\footnotesize $^a$ identical to our \code{n6q7AB\#1}.
+    S and SS schemes can be used in both orderings; one is shown (the better one where both were run).}
+\end{table}
+
+\paragraph{Results.}
+\begin{itemize}
+  \item \emph{Order 4: rediscovery.} Our best order-4 scheme is the RKN scheme of Blanes and Moan; its $\Err_4$ is
+        \SI{11}{\percent} smaller in our norm, and the two are indistinguishable in the runs.
+  \item \emph{Order 6: better than the best published schemes.}
+        At $T = \SI{1}{ps}$ our best scheme \code{n6q12BA\#8} beats the best published one (Blanes--Moan, $q=11$) by a
+        factor $1.45 \pm 0.03$ and Blanes--Moan $q=14$ by $3.56\pm 0.03$, on all 17 initial conditions;
+        \code{n6q14AB\#1} beats them by 1.23 and 3.0. At $T = \SI{100}{fs}$ the gain over Blanes--Moan $q=11$ is
+        1.2--1.3, within 1--2 standard errors.
+        The theoretical efficiencies of our two schemes, 8.2 and 18.4, are higher than those of the published ones,
+        4.8 and 11.2.
+        The gain is moderate because the efficiency levels off with $q$ at order 6 and the Blanes--Moan schemes
+        are already close to this limit.
+  \item \emph{Structure pays off.} General splittings are 10--45 times and compositions of leapfrog 100--1300 times
+        worse than the best RKN scheme of the same order at the same cost. Compositions such as Yoshida's are the
+        higher-order schemes most often used in practice.
+  \item \emph{Theory and experiment disagree at $q=11$.} Blanes--Moan $q=11$ has a 1.8 times larger $\Err_6$ than our
+        \code{n6q11BA\#0} but is 1.5 (\SI{100}{fs}) to 1.8 (\SI{1}{ps}) times better in the runs, and it is 3.3 times
+        better than \code{n6q11BA\#3}, which is close to it in coefficient space and has smaller $\Err_6$ and $\Err_8$.
+        It is also one of the most stable order-6 schemes (\cref{tab:stability}).
+  \item \emph{Order 8 does not pay off here.} The order-8 RKN schemes of \cite{BlanesCasasEscorihuela2022} ($q=17$--19)
+        are 18--230 times worse than \code{n6q12BA\#8} at 50 force evaluations over \SI{100}{fs}; the best is 8 times
+        worse at 70. Extrapolating, they would break even only at about 160 force evaluations, where the order-6
+        error is already below the round-off floor in double precision.
+\end{itemize}
+
+% ======================================================================
+\section{Summary and outlook}
+\label{sec:summary}
+
+\paragraph{Main results so far} (low-density argon, switched cutoff):
+\begin{enumerate}
+  \item The search reproduces the known optima where they exist (Blanes--Moan at order 4, Okunbor--Skeel at order 6,
+        $q=7$), which validates it.
+  \item At order 6 our best schemes (\code{n6q12BA\#8}, \code{n6q14AB\#1}) have higher theoretical efficiency than the
+        published ones and beat the best published scheme by a factor 1.2--1.45 at equal cost, and the
+        Blanes--Moan $q=14$ scheme by 3--3.6. They are 30--70 times better than the best order-4 scheme and orders of
+        magnitude better than leapfrog and than the commonly used compositions.
+  \item $\Err_p$ predicts the measured error well over whole families (rank correlation 0.8--0.96), but the
+        best scheme in $\Err_p$ can be pathological; $\Err_{p+2}/\Err_p$ and the distance from the origin are
+        needed as additional, model-independent criteria. For $q \ge 11$ at order 6 the order-8 terms dominate at the
+        accuracies above round-off.
+  \item Stability: per force evaluation the order-6 schemes are stable up to $h\omega \approx 0.4$--0.8; almost
+        all schemes have narrow resonance gaps at $h\omega\approx\pi$. The most stable order-6 schemes are
+        \code{n6q13AB\#283}, \code{n6q14BA\#21} and Blanes--Moan $q=11$.
+  \item Comparisons need several initial conditions and paired ratios; a single initial condition can reverse the
+        ranking of close schemes.
+\end{enumerate}
+
+\paragraph{Open questions and next steps.}
+\begin{itemize}
+  \item Order 8: compute the RKN families for $q = 17$ to about 25, check that $q = 17$--19 reproduces
+        \cite{BlanesCasasEscorihuela2022}, and compare the theoretical efficiencies. To see order 8 pay off in
+        practice needs a regime with higher accuracy than this test in double precision: long double or quad
+        precision, smooth small systems, or quantum dynamics (the time-dependent Schrödinger equation has the same RKN
+        structure \cite{BlanesCasasMurua2024}).
+  \item Why does $\Err_p$ (with $\Err_{p+2}$) not predict the ranking at $q=11$ (Blanes--Moan against
+        \code{n6q11BA\#3}) and for \code{n6q10BA\#0} (best $\Err_6$ up to $q=10$ but 3.8 times worse than the best
+        measured)? \todo{reanalyse $q=10$; the n6q10AB scheme files contain every scheme twice}
+  \item Production potential and dense system: repeat the best-scheme comparison with the energy-shifted cutoff (at
+        larger cost, \cref{sec:cutoff}) and at high density.
+  \item HMC scaling with $N$ \cref{eq:creutz} and AIMD tests.
+\end{itemize}
+
+% ======================================================================
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\end{document}

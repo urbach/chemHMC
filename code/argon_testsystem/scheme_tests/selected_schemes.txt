@@ -1,0 +1,110 @@
+# Selected schemes for further analysis (scaling plots, HMC, production tests).
+#
+# One scheme id per line (n<order>q<cycles><AB|BA>#<row>), anything after it is a comment.
+# Use it wherever the scripts take scheme selections:
+#   @selected_schemes.txt        all schemes in this file
+#   @selected_schemes.txt:n4     only order 4
+#   @selected_schemes.txt:n4q6   only order 4, q = 6
+# e.g.  python3 run_schemes_scaling.py @selected_schemes.txt:n4 --cutoff switch
+#       python3 schemes.py list @selected_schemes.txt
+#
+# Chosen from the cloud runs: low density, cutoff_scheme switch, T = 1000 fs, about 1000 force evaluations (seed 123),
+# and checked with 17 initial conditions (seeds 1-16 and 123, Data/low_dens/Scheme_tests/selected_cost1000_T1000.jsonl):
+# the ranking within every q is the same as with seed 123 alone.
+# "RMS" is the geometric mean over the 17 seeds of the RMS energy error (amu A^2/fs^2), "(x)" the paired ratio to the
+# best tested scheme of the same q (geometric mean of the per-seed ratios, error of the mean <= 7%);
+# at order 6 the tested schemes include a few runners-up that are not in this list (n6q7BA#1, n6q7AB#1, n6q8AB#0, n6q10AB#0,
+# n6q12AB#1, n6q13AB#7, n6q13BA#3, n6q14AB#0, n6q14BA#0).
+# "Err6 rel." is the leading theoretical error relative to the best scheme of that q in either ordering, "dist" the
+# distance from the origin.
+# "stab" is the linear stability limit (h omega)_max per step (schemes.py stability_limit): the start of the first
+# unstable interval of the harmonic oscillator with a growth of more than 1 % per step.
+# Almost all multi-stage schemes also have narrow resonance gaps at h omega ~ pi (and 2 pi, ...), about 1e-3 wide with a
+# growth of 1e-4 to 1e-2 per step; these are not counted (schemes.py list shows the strict limit and their growth).
+
+# ======================== order 2 ========================
+
+# ---- q = 1 ----
+n2q1BA#0     # velocity Verlet / leapfrog (kick first); RMS 2.7e-8; stab 2.00
+n2q1AB#0     # position Verlet (drift first); RMS 3.4e-8 (1.25x); stab 2.00
+
+# ---- q = 2 ----
+n2q2BA#0     # Omelyan-type, lambda = 0.1932 (kick first); RMS 1.4e-8; stab 2.55
+n2q2AB#0     # Omelyan-type, lambda = 0.1932 (drift first); RMS 1.4e-8 (1.05x); stab 2.55
+
+# ======================== order 4 ========================
+
+# ---- q = 3 ----
+n4q3BA#0     # Forest-Ruth (kick first); RMS 7.6e-10; stab 1.57
+n4q3AB#0     # Forest-Ruth (drift first); RMS 1.7e-9 (2.27x, worse for all 17 seeds), although smaller Err_4 than BA (2.8e-2 vs 3.8e-2); stab 1.57
+
+# ---- q = 4 ----
+n4q4AB#0     # best q = 4 in theory and experiment; RMS 7.2e-11; stab 2.99
+n4q4BA#0     # best q = 4 in BA, comparable; RMS 1.0e-10 (1.38x); stab 3.47
+
+# ---- q = 5 ----
+n4q5BA#0     # best q = 5 in theory and experiment; RMS 1.3e-11; stab 3.14
+n4q5AB#0     # best q = 5 in AB; RMS 1.5e-11 (1.15x, better for 5 of 17 seeds); stab 2.98
+
+# ---- q = 6 ----
+n4q6BA#0     # best measured order-4 scheme; RMS 5.4e-12; stab 5.07 (0.85 per q)
+n4q6AB#2     # smallest distance from the origin in AB (0.63); RMS 8.9e-12 (1.65x); stab 3.07
+n4q6AB#0     # highest theoretical efficiency of all order-4 schemes, but Err_6/Err_4 = 1500: measured 5.7x the best; stab 1.79
+n4q6AB#3     # most stable order-4 scheme: stab 6.59 per step = 1.10 per force evaluation; RMS 1.7e-11 (3.13x)
+
+# ======================== order 6 ========================
+
+# ---- q = 7 ----
+n6q7BA#0     # best Err6, smallest distance (0.85); stab 5.09 (0.73 per q);
+             #   RMS 7.4e-13 (1.36x; best measured is runner-up n6q7BA#1)
+n6q7AB#0     # best Err6 in AB (1.49x the BA one), Err8/Err6 0.24, dist 1.47; stab 3.03; RMS 2.2e-12 (3.97x)
+
+# ---- q = 8 ----
+n6q8BA#0     # best Err6 of q = 8; Err8/Err6 0.77, dist 1.87; stab 6.10 (0.76 per q); RMS 4.7e-13 (1.70x)
+n6q8BA#11    # picked for stability, but with the fine stability scan it is less stable than n6q8BA#0: stab 5.34 (0.67 per q);
+             #   dist 0.85, Err6 3.6x the best; RMS 1.7e-12 (6.03x)
+n6q8AB#1     # near-best theory (Err6 1.33x), small distance (0.74); stab 3.13; best measured: RMS 2.75e-13
+
+# ---- q = 9 ----
+n6q9AB#0     # best Err6 and best measured; dist 0.83; stab 6.36 (0.71 per q); RMS 2.4e-13
+n6q9BA#0     # best Err6 in BA (1.16x), smallest Err8/Err6 (0.19) but large distance (3.02); stab 5.75; RMS 6.0e-13 (2.55x)
+n6q9BA#2     # small distance (0.71), Err6 1.9x; stab 6.02; RMS 2.7e-13 (1.15x)
+
+# ---- q = 10 ----   (note: the n6q10AB scheme files hold every scheme twice, rows 678-1355 repeat rows 0-677)
+n6q10BA#0    # best Err6 of all order-6 schemes up to q = 10, dist 0.64, Err8/Err6 0.52; stab 5.75;
+             #   but measured RMS 5.2e-13 (3.79x, worse for all 17 seeds)
+n6q10BA#1    # near-best theory (Err6 1.26x), dist 0.68; stab 6.21; RMS 1.6e-13 (1.16x)
+n6q10BA#7    # stability: stab 6.60 (0.66 per q), Err6 2.36x, dist 0.84; RMS 3.1e-13 (2.29x)
+n6q10AB#10   # near-best theory in AB, small distance (0.90); stab 6.44 (0.64 per q); best measured: RMS 1.36e-13
+n6q10AB#5    # picked for stability, but with the fine stability scan n6q10AB#10 is more stable: stab 6.02 (0.60 per q);
+             #   Err6 2.41x, dist 2.15; RMS 4.9e-13 (3.56x)
+
+# ---- q = 11 ----
+n6q11BA#0    # best Err6 and best measured; Err8/Err6 1.21, dist 1.84; stab 5.91 (0.54 per q); RMS 7.6e-14
+n6q11BA#3    # smallest Err8/Err6 (0.16), dist 0.63, Err6 1.51x; stab 6.28 (0.57 per q); RMS 1.35e-13 (1.78x)
+n6q11AB#3    # near-best AB theory (Err6 1.43x), Err8/Err6 0.57, dist 0.63; stab 6.21 (0.56 per q); RMS 1.16e-13 (1.53x)
+n6q11AB#6    # smallest distance (0.54), Err6 1.50x, Err8/Err6 1.78; stab 6.30 (0.57 per q); RMS 1.07e-13 (1.40x)
+
+# ---- q = 12 ----
+n6q12BA#0    # best Err6, but Err8/Err6 2.33; dist 1.50; stab 5.99 (0.50 per q); RMS 8.3e-14 (2.91x)
+n6q12BA#4    # Err8/Err6 0.50, dist 0.68, Err6 2.01x; stab 6.23 (0.52 per q); RMS 1.22e-13 (4.30x)
+n6q12BA#8    # best measured; Err6 2.18x, Err8/Err6 1.40, dist 1.55; stab 6.25 (0.52 per q); RMS 2.84e-14
+n6q12AB#0    # best Err6 in AB (1.92x), Err8/Err6 1.21, dist 1.88 (the other top AB schemes have 5-7); stab 6.07;
+             #   RMS 1.11e-13 (3.88x)
+
+# ---- q = 13 ----
+n6q13AB#3    # balanced: Err6 1.54x, Err8/Err6 0.62, dist 0.92; stab 6.23 (0.48 per q); RMS 6.0e-14 (1.39x)
+n6q13AB#0    # best Err6 in AB (1.23x), Err8/Err6 1.03, but dist 6.34; stab 6.16; RMS 5.0e-14 (1.16x)
+n6q13AB#283  # most stable order-6 scheme: stab 10.13 (0.78 per q); Err6 10.6x, Err8/Err6 0.58, dist 1.42;
+             #   RMS 3.5e-13 (8.1x)
+n6q13BA#1    # balanced in BA: Err6 1.66x, Err8/Err6 0.80, dist 1.08; stab 6.12; RMS 8.6e-14 (1.98x)
+n6q13BA#0    # best Err6 of q = 13, but Err8/Err6 3.19, dist 2.77; stab 6.06; RMS 1.6e-13 (3.67x)
+n6q13BA#61   # stability in BA: stab 9.13 (0.70 per q); Err6 6.5x, Err8/Err6 0.64, dist 1.02; RMS 3.4e-13 (7.9x)
+
+# ---- q = 14 ----   (n6q14AB#0 and n6q14BA#0 have the best Err6, but Err8/Err6 = 2e5 and 1e6 and stab 2.16 and 1.83:
+#                      measured 2400x and 10700x the best on all 17 seeds, so left out; "Err6 rel." is relative to n6q14AB#1)
+n6q14AB#1    # best Err6 without them, best measured, but dist 5.99; Err8/Err6 1.57; stab 6.23 (0.45 per q); RMS 3.4e-14
+n6q14AB#2    # same theory (Err6 1.03x, Err8/Err6 1.44) with dist 1.23; stab 6.15; RMS 8.7e-14 (2.59x)
+n6q14BA#5    # near-best BA theory (Err6 1.44x), Err8/Err6 1.65, dist 0.51; stab 6.09; RMS 1.9e-13 (5.75x)
+n6q14BA#21   # Err8/Err6 0.46, dist 0.58, Err6 2.18x, and stable: stab 9.66 (0.69 per q); best measured in BA:
+             #   RMS 5.8e-14 (1.71x)

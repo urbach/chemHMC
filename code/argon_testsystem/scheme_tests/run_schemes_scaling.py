@@ -3,19 +3,19 @@
 Every run integrates for the same physical time T with n = T/dt steps, so runs with different dt
 (and different schemes) are directly comparable. The initial positions come from argon.xyz and the
 momenta are drawn at 300 K with the random seed; --seeds runs several initial conditions, which
-plot_schemes.py turns into error bars.
+plot_schemes_scaling.py turns into error bars.
 Results are added to a JSON file; runs that are already in it are skipped, so a sweep can be
 stopped and restarted, or extended with more schemes or step counts.
 
 Examples:
   # order check with the smooth cutoff (clean slopes)
-  python3 run_schemes.py 'n2q1BA#0' n4:top2 n6:top3 --cutoff switch
+  python3 run_schemes_scaling.py 'n2q1BA#0' n4:top2 n6:top3 --cutoff switch
   # production potential, dense system
-  python3 run_schemes.py 'n2q1BA#0' n4:top2 n6:top3 --cutoff shift --density high
+  python3 run_schemes_scaling.py 'n2q1BA#0' n4:top2 n6:top3 --cutoff shift --density high
   # 16 initial conditions (momenta seeds) for error bars
-  python3 run_schemes.py 'n2q1BA#0' n4q3BA:top1 --seeds 1-16 --density high --cutoff shift
+  python3 run_schemes_scaling.py 'n2q1BA#0' n4q3BA:top1 --seeds 1-16 --density high --cutoff shift
   # see how much work a sweep is before running it
-  python3 run_schemes.py n6q7:top4 --dry-run
+  python3 run_schemes_scaling.py n6q7:top4 --dry-run
 
 Schemes: ids like n6q7AB#0, or selections like n6q7AB:top3, n6q7:top3 (both orderings), n6:top5.
 """

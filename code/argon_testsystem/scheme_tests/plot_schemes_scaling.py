@@ -1,4 +1,4 @@
-"""Plot results of run_schemes.py: energy error vs time step and vs cost, with error bars over initial conditions.
+"""Plot results of run_schemes_scaling.py: energy error vs time step and vs cost, with error bars over initial conditions.
 
 With several seeds (initial conditions) every curve is the geometric mean over the seeds and the band is
 the standard error of log10(error), i.e. a "x/÷ factor" band (--band sd shows the spread between seeds instead).
@@ -6,9 +6,9 @@ A second row then shows the spread between initial conditions against the time s
 the paired ratio RMS(scheme)/RMS(REF) at equal cost, taken seed by seed (much tighter than the bands).
 
 Examples:
-  python3 plot_schemes.py --cutoff switch                       # all schemes in the low-density results
-  python3 plot_schemes.py --density high --cutoff shift 'n2q1BA#0' 'n4q3BA#0' --ratio 'n2q1BA#0'
-  python3 plot_schemes.py --cutoff switch --table                # also print the numbers
+  python3 plot_schemes_scaling.py --cutoff switch                       # all schemes in the low-density results
+  python3 plot_schemes_scaling.py --density high --cutoff shift 'n2q1BA#0' 'n4q3BA#0' --ratio 'n2q1BA#0'
+  python3 plot_schemes_scaling.py --cutoff switch --table                # also print the numbers
 At most 8 schemes per plot (one colour each); pass scheme ids to choose them.
 """
 import argparse, json
@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import schemes as S
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -50,7 +51,7 @@ def style(ax):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("schemes", nargs="*", help="scheme ids to plot (default: all in the results, max 8)")
+    p.add_argument("schemes", nargs="*", help="scheme ids or selections like n6:top3 (default: all in the results, max 8)")
     p.add_argument("--density", choices=["low", "high"], default="low")
     p.add_argument("--cutoff", default="switch")
     p.add_argument("--rc", type=float, default=12.0)
@@ -67,11 +68,20 @@ def main():
     args = p.parse_args()
     args.results = args.results or TESTSYS / "Data" / f"{args.density}_dens" / "Scheme_tests" / "results.json"
 
-    rows = [r for r in json.loads(args.results.read_text()).values()
+    allrows = list(json.loads(args.results.read_text()).values())
+    rows = [r for r in allrows
             if r["density"] == args.density and r["cutoff"] == args.cutoff and r["rc"] == args.rc and r["T"] == args.T]
-    ids = args.schemes or sorted({r["scheme"] for r in rows}, key=lambda s: (int(s[1:s.index("q")]), s))
-    if not rows or not ids:
-        raise SystemExit("no matching results")
+    if not rows:
+        have = sorted({(r["cutoff"], r["rc"], r["T"]) for r in allrows})
+        raise SystemExit(f"no results for {args.density} density, cutoff {args.cutoff}, rc {args.rc:g}, T {args.T:g} in "
+                         f"{args.results}\navailable (cutoff, rc, T): " + ", ".join(f"({c}, {rc:g}, {T:g})" for c, rc, T in have))
+    # same scheme selections as run_schemes_scaling.py: ids (n6q7AB#0) or n6:top3, n6q14:top2, ...
+    ids = []
+    for spec in args.schemes:
+        for s in S.select(spec):
+            if s.id not in ids:
+                ids.append(s.id)
+    ids = ids or sorted({r["scheme"] for r in rows}, key=lambda s: (int(s[1:s.index("q")]), s))
     if len(ids) > len(COLORS):
         raise SystemExit(f"{len(ids)} schemes match; pick at most {len(COLORS)} by passing their ids")
 
@@ -185,6 +195,7 @@ def main():
     nleg = (len(ids) + 1) // 2
     fig.tight_layout(rect=(0, 0, 1, 1 - (0.022 if two_rows else 0.035) * (1 + nleg)))
     out = args.out or args.results.parent / f"schemes_{args.density}_{args.cutoff}_rc{args.rc:g}_T{T:g}.png"
+    print(out)
     fig.savefig(out, dpi=120); fig.savefig(Path(out).with_suffix(".pdf"))
     print(f"saved {out}")
 

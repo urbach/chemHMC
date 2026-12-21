@@ -140,17 +140,8 @@ void Input_reader::parse_simulation_parameters(YAML::Node& doc) {
     {   // positions may also be read from lammps datafile
         params_ptr->start_configuration_file = check_and_assign_value<std::string>(doc, "start_configuration_file");
     }
-    // Read number of particles from the starting configuration
-    std::ifstream xyz_file(params_ptr->nameout);
-    std::string line;
-    if (std::getline(xyz_file, line)) {
-        params_ptr->N = std::atoi(line.c_str());
-        std::cout << "Number of particles (N) read from .xyz file: " << params_ptr->N << std::endl;
-    } else {
-        std::cerr << "Error: Could not read the first line of file " << params_ptr->nameout << std::endl;
-        throw std::runtime_error("File read error");
-    }
-    xyz_file.close();
+    // The number of particles is read from the start configuration (or LAMMPS data file)
+    // in get_number_of_particles(); the output file does not need to exist beforehand.
     // Check output file
     params_ptr->fileout = fopen(params_ptr->nameout.c_str(), "ab");
     if (params_ptr->fileout == NULL || params_ptr->nameout.length() <= 0 || params_ptr->nameout.compare("null") == 0) {
